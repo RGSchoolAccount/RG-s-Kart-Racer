@@ -12,11 +12,11 @@ hud_font = pygame.font.SysFont("Arial", 22, bold=True)
 title_font = pygame.font.SysFont("Arial", 44, bold=True)
 menu_font = pygame.font.SysFont("Arial", 24)
 
-# Track and hitboxes
+# Track and full-lane hitboxes (covers inner grass to outer wall)
 track = pygame.image.load("track.png").convert()
 track_w, track_h = track.get_size()
-checkpoint = pygame.Rect(400, 200, 140, 40)
-finish_line = pygame.Rect(150, 440, 140, 20)
+checkpoint = pygame.Rect(track_w // 2, 0, track_w // 2, track_h)
+finish_line = pygame.Rect(0, 420, track_w // 2, 60)
 
 state = "START"
 mode = "MANUAL"
