@@ -1,200 +1,202 @@
-import pygame
-import json
 import math
+import pygame
+import tracks
 
-pygame.init()
-
-# Screen and fonts
-WIDTH, HEIGHT = 800, 600
-screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("RG's Kart Racer - Track Maker")
-clock = pygame.time.Clock()
-font = pygame.font.SysFont("Arial", 18, bold=True)
-big_font = pygame.font.SysFont("Arial", 28, bold=True)
+TOOLBAR_HEIGHT = 92
+PAINT_COLOURS = {"ROAD": tracks.GREY, "GRASS": tracks.GREEN, "WALL": tracks.RED, "BOOST": tracks.YELLOW}
 
 
-TRACK_W, TRACK_H = 1000, 1000
-track = pygame.Surface((TRACK_W, TRACK_H))
-
-
-RED = (255, 0, 0)         # Wall
-GREEN = (34, 139, 34)     # Grass
-GREY = (100, 100, 100)    # Road
-YELLOW = (255, 255, 0)    # Boost pad
-WHITE = (255, 255, 255)   # Start/Finish line
-
-def clear_track():
-    track.fill(RED)
-    pygame.draw.rect(track, GREEN, (40, 40, TRACK_W - 80, TRACK_H - 80))
-
-clear_track()
-
-
-cam_x, cam_y = 0, 0
-tool = "ROAD"          # ROAD, GRASS, WALL, BOOST, FINISH, CHECKPOINT
-brush_radius = 65
-start_angle_deg = -90  # -90 = Up, 0 = Right, 90 = Down, 180 = Left
-
-# Track metadata 
-finish_rect = pygame.Rect(150, 500, 140, 30)
-checkpoint_rect = pygame.Rect(700, 450, 160, 100)
-kart_start = [220.0, 560.0]
-
-status_msg = "Draw your track! Place Start Line (5) & Checkpoint (6), then press S to Save."
-status_timer = 0.0
-
-def draw_smooth_line(surface, color, start, end, radius):
-    """Draws connected circles so fast mouse drags don't leave gaps."""
+def paint_line(picture, colour, start, end, radius):
+    """Draws circles along a line so fast mouse movements don't leave gaps."""
     dx = end[0] - start[0]
     dy = end[1] - start[1]
-    dist = max(1, int(math.hypot(dx, dy)))
-    for i in range(dist + 1):
-        x = int(start[0] + dx * (i / dist))
-        y = int(start[1] + dy * (i / dist))
-        pygame.draw.circle(surface, color, (x, y), radius)
+    distance = max(1, int(math.hypot(dx, dy)))
+    for i in range(0, distance + 1, 5):
+        x = int(start[0] + dx * i / distance)
+        y = int(start[1] + dy * i / distance)
+        pygame.draw.circle(picture, colour, (x, y), radius)
 
-last_mouse_world = None
-running = True
 
-while running:
-    dt = clock.tick(60) / 1000.0
-    if status_timer > 0:
-        status_timer -= dt
+def run(screen, clock, number):
+    """Edits track number 'number'. Returns True if the window was closed."""
+    screen_w, screen_h = screen.get_size()
+    font = pygame.font.SysFont("Arial", 18, bold=True)
+    pygame.display.set_caption("RG's Kart Racer - Track Maker")
 
-    # Camera panning with Arrow keys or WASD
-    keys = pygame.key.get_pressed()
-    pan_speed = 500 * dt
-    if keys[pygame.K_LEFT] or keys[pygame.K_a]:
-        cam_x -= pan_speed
-    if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
-        cam_x += pan_speed
-    if keys[pygame.K_UP] or keys[pygame.K_w]:
-        cam_y -= pan_speed
-    if keys[pygame.K_DOWN] or keys[pygame.K_s] and not (keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]):
-        cam_y += pan_speed
+    # Load the track (without the white finish line, so we can move it)
+    track = tracks.load_track(number, draw_finish=False)
+    picture = track["picture"]
+    finish = track["finish"]
+    checkpoint = track["checkpoint"]
+    kart_x = track["start_x"]
+    kart_y = track["start_y"]
+    direction = round(math.degrees(track["angle"]) / 90) * 90      # -90 up, 0 right, 90 down, 180 left
+    if direction == -180:
+        direction = 180
 
-    cam_x = max(0, min(TRACK_W - WIDTH, cam_x))
-    cam_y = max(0, min(TRACK_H - HEIGHT, cam_y))
+    camera_x = 0
+    camera_y = 0
+    tool = "ROAD"
+    brush = 65
+    last_point = None
+    message = "Draw your track, then press ENTER to save."
+    message_colour = (0, 255, 140)
+    message_timer = 4.0
+    confirm_reset = False
+    confirm_clear = False
 
-    mx, my = pygame.mouse.get_pos()
-    world_x = int(mx + cam_x)
-    world_y = int(my + cam_y)
+    while True:
+        dt = clock.tick(60) / 1000
+        message_timer -= dt
+        keys = pygame.key.get_pressed()
+        mouse_x, mouse_y = pygame.mouse.get_pos()
+        world_x = int(mouse_x + camera_x)
+        world_y = int(mouse_y + camera_y)
 
-    for event in pygame.event.get():
-        if event.type == pygame.QUIT:
-            running = False
+        # Move the camera
+        if keys[pygame.K_LEFT] or keys[pygame.K_a]:
+            camera_x -= 500 * dt
+        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
+            camera_x += 500 * dt
+        if keys[pygame.K_UP] or keys[pygame.K_w]:
+            camera_y -= 500 * dt
+        if keys[pygame.K_DOWN] or keys[pygame.K_s]:
+            camera_y += 500 * dt
+        camera_x = max(0, min(tracks.SIZE - screen_w, camera_x))
+        camera_y = max(0, min(tracks.SIZE - screen_h, camera_y))
 
-        # Scroll wheel adjusts brush size
-        elif event.type == pygame.MOUSEWHEEL:
-            brush_radius = max(15, min(120, brush_radius + event.y * 5))
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return True
 
-        elif event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_1:
-                tool = "ROAD"
-            elif event.key == pygame.K_2:
-                tool = "GRASS"
-            elif event.key == pygame.K_3:
-                tool = "WALL"
-            elif event.key == pygame.K_4:
-                tool = "BOOST"
-            elif event.key == pygame.K_5:
-                tool = "FINISH"
-            elif event.key == pygame.K_6:
-                tool = "CHECKPOINT"
-            elif event.key == pygame.K_r:
-                # Rotate start direction 90 degrees
-                start_angle_deg = (start_angle_deg + 90) % 360
-                if start_angle_deg > 180:
-                    start_angle_deg -= 360
-            elif event.key == pygame.K_c:
-                clear_track()
-                status_msg = "Canvas cleared!"
-                status_timer = 2.5
-            elif event.key == pygame.K_RETURN or event.key == pygame.K_SPACE:
-                # Bake the white finish line onto the track image before saving
-                final_surface = track.copy()
-                pygame.draw.rect(final_surface, WHITE, finish_rect)
-                pygame.image.save(final_surface, "track.png")
+            if event.type == pygame.MOUSEWHEEL:
+                brush = max(15, min(120, brush + event.y * 5))
 
-                # Save spawn, angle, finish line, and checkpoint data
-                track_data = {
-                    "kart_x": kart_start[0],
-                    "kart_y": kart_start[1],
-                    "angle": math.radians(start_angle_deg),
-                    "finish_line": [finish_rect.x, finish_rect.y, finish_rect.w, finish_rect.h],
-                    "checkpoint": [checkpoint_rect.x, checkpoint_rect.y, checkpoint_rect.w, checkpoint_rect.h]
-                }
-                with open("track_data.json", "w") as f:
-                    json.dump(track_data, f, indent=4)
-
-                status_msg = "SAVED! track.png & track_data.json updated!"
-                status_timer = 4.0
-
-        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            if my > 75:  # Ignore clicks on top toolbar
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and mouse_y > TOOLBAR_HEIGHT:
                 if tool == "FINISH":
-                    if start_angle_deg in (-90, 90):
-                        finish_rect = pygame.Rect(world_x - 70, world_y - 12, 140, 24)
-                    else:
-                        finish_rect = pygame.Rect(world_x - 12, world_y - 70, 24, 140)
-                    # Place kart slightly behind the finish line based on facing angle
-                    rad = math.radians(start_angle_deg)
-                    kart_start = [world_x - math.cos(rad) * 55, world_y - math.sin(rad) * 55]
+                    finish, kart_x, kart_y = tracks.make_start(world_x, world_y, direction)
                 elif tool == "CHECKPOINT":
-                    checkpoint_rect = pygame.Rect(world_x - 80, world_y - 80, 160, 160)
+                    checkpoint = pygame.Rect(world_x - 80, world_y - 80, 160, 160)
 
-    # Continuous painting while holding Left Mouse Button
-    mouse_buttons = pygame.mouse.get_pressed()
-    if mouse_buttons[0] and my > 75:
-        if tool in ("ROAD", "GRASS", "WALL", "BOOST"):
-            color_map = {"ROAD": GREY, "GRASS": GREEN, "WALL": RED, "BOOST": YELLOW}
-            start_pt = last_mouse_world if last_mouse_world else (world_x, world_y)
-            draw_smooth_line(track, color_map[tool], start_pt, (world_x, world_y), brush_radius)
-            # Keep outer 40px red border intact
-            pygame.draw.rect(track, RED, (0, 0, TRACK_W, TRACK_H), 40)
-        last_mouse_world = (world_x, world_y)
-    else:
-        last_mouse_world = None
+            if event.type == pygame.KEYDOWN:
+                # Pressing any other key cancels a "press again to confirm"
+                if event.key != pygame.K_o:
+                    confirm_reset = False
+                if event.key != pygame.K_c:
+                    confirm_clear = False
 
-    # --- RENDER ---
-    screen.fill((20, 20, 25))
-    screen.blit(track, (-cam_x, -cam_y))
+                if event.key == pygame.K_1:
+                    tool = "ROAD"
+                elif event.key == pygame.K_2:
+                    tool = "GRASS"
+                elif event.key == pygame.K_3:
+                    tool = "WALL"
+                elif event.key == pygame.K_4:
+                    tool = "BOOST"
+                elif event.key == pygame.K_5:
+                    tool = "FINISH"
+                elif event.key == pygame.K_6:
+                    tool = "CHECKPOINT"
 
-    # Draw Finish Line preview
-    f_screen = finish_rect.move(-cam_x, -cam_y)
-    pygame.draw.rect(screen, WHITE, f_screen)
-    pygame.draw.rect(screen, (0, 0, 0), f_screen, 2)
+                elif event.key == pygame.K_r:
+                    # Turn the start line a quarter turn
+                    direction += 90
+                    if direction > 180:
+                        direction -= 360
+                    finish, kart_x, kart_y = tracks.make_start(finish.centerx, finish.centery, direction)
 
-    # Draw Kart Spawn & Facing Arrow preview
-    kx, ky = int(kart_start[0] - cam_x), int(kart_start[1] - cam_y)
-    rad = math.radians(start_angle_deg)
-    pygame.draw.circle(screen, (0, 100, 255), (kx, ky), 14)
-    pygame.draw.line(screen, WHITE, (kx, ky), (kx + math.cos(rad) * 26, ky + math.sin(rad) * 26), 3)
+                elif event.key == pygame.K_c:
+                    if confirm_clear:
+                        picture.fill(tracks.RED)
+                        pygame.draw.rect(picture, tracks.GREEN, (40, 40, tracks.SIZE - 80, tracks.SIZE - 80))
+                        confirm_clear = False
+                        message, message_colour, message_timer = "Canvas cleared!", (0, 255, 140), 3
+                    else:
+                        confirm_clear = True
+                        message, message_colour, message_timer = "Press C again to CLEAR everything!", (255, 190, 60), 4
 
-    # Draw Checkpoint preview (translucent cyan box)
-    cp_surf = pygame.Surface((checkpoint_rect.w, checkpoint_rect.h), pygame.SRCALPHA)
-    cp_surf.fill((0, 220, 255, 80))
-    screen.blit(cp_surf, (checkpoint_rect.x - cam_x, checkpoint_rect.y - cam_y))
-    pygame.draw.rect(screen, (0, 220, 255), checkpoint_rect.move(-cam_x, -cam_y), 2)
+                elif event.key == pygame.K_o:
+                    if not tracks.has_original(number):
+                        message, message_colour, message_timer = "This is a custom track - no original to restore.", (255, 190, 60), 4
+                    elif confirm_reset:
+                        tracks.reset_track(number)
+                        return run(screen, clock, number)       # reopen the editor with the original track
+                    else:
+                        confirm_reset = True
+                        message, message_colour, message_timer = "Press O again to RESET to the ORIGINAL (edits lost)!", (255, 190, 60), 5
 
-    # Draw Brush Cursor Preview
-    if my > 75 and tool in ("ROAD", "GRASS", "WALL", "BOOST"):
-        pygame.draw.circle(screen, WHITE, (mx, my), brush_radius, 2)
+                elif event.key == pygame.K_RETURN:
+                    # Check the track makes sense, then save it
+                    if checkpoint.colliderect(finish) or checkpoint.collidepoint(kart_x, kart_y):
+                        message, message_colour, message_timer = "The checkpoint is touching the start line - move it (tool 6)!", (255, 90, 90), 5
+                    elif picture.get_at((int(kart_x), int(kart_y)))[:3] == tracks.RED:
+                        message, message_colour, message_timer = "The kart starts inside a wall - move the start line (tool 5)!", (255, 90, 90), 5
+                    else:
+                        data = {
+                            "kart_x": round(kart_x, 1),
+                            "kart_y": round(kart_y, 1),
+                            "angle": math.radians(direction),
+                            "finish_line": [finish.x, finish.y, finish.w, finish.h],
+                            "checkpoint": [checkpoint.x, checkpoint.y, checkpoint.w, checkpoint.h],
+                        }
+                        tracks.save_track(number, picture, data)
+                        message, message_colour, message_timer = "SAVED track" + str(number) + "!", (0, 255, 140), 3
 
-    # Top HUD Toolbar
-    pygame.draw.rect(screen, (30, 30, 40), (0, 0, WIDTH, 75))
-    pygame.draw.line(screen, (80, 80, 100), (0, 75), (WIDTH, 75), 2)
+                elif event.key == pygame.K_ESCAPE:
+                    pygame.display.set_caption("RG's Kart Racer!")
+                    return False
 
-    tools_text = "[1] Road   [2] Grass   [3] Wall   [4] Boost   [5] Start Line   [6] Checkpoint"
-    controls_text = f"Tool: {tool} | Brush: {brush_radius}px (Scroll) | [R] Rotate Start | [C] Clear | [ENTER] Save Track"
-    screen.blit(font.render(tools_text, True, (255, 215, 0)), (15, 10))
-    screen.blit(font.render(controls_text, True, (220, 220, 220)), (15, 38))
+        # Paint while the left mouse button is held down
+        if pygame.mouse.get_pressed()[0] and mouse_y > TOOLBAR_HEIGHT and tool in PAINT_COLOURS:
+            if last_point is None:
+                last_point = (world_x, world_y)
+            paint_line(picture, PAINT_COLOURS[tool], last_point, (world_x, world_y), brush)
+            pygame.draw.rect(picture, tracks.RED, (0, 0, tracks.SIZE, tracks.SIZE), 40)   # keep the red border
+            last_point = (world_x, world_y)
+        else:
+            last_point = None
 
-    if status_timer > 0:
-        msg_surf = font.render(status_msg, True, (0, 255, 140))
-        pygame.draw.rect(screen, (0, 0, 0), (10, HEIGHT - 35, msg_surf.get_width() + 20, 28))
-        screen.blit(msg_surf, (20, HEIGHT - 32))
+        # ---------- drawing ----------
+        screen.fill((20, 20, 25))
+        screen.blit(picture, (-camera_x, -camera_y))
 
-    pygame.display.flip()
+        # finish line
+        finish_on_screen = finish.move(-camera_x, -camera_y)
+        pygame.draw.rect(screen, tracks.WHITE, finish_on_screen)
+        pygame.draw.rect(screen, (0, 0, 0), finish_on_screen, 2)
 
-pygame.quit()
+        # kart start with an arrow showing which way it faces
+        arrow = math.radians(direction)
+        screen_kart_x = int(kart_x - camera_x)
+        screen_kart_y = int(kart_y - camera_y)
+        pygame.draw.circle(screen, (0, 100, 255), (screen_kart_x, screen_kart_y), 14)
+        pygame.draw.line(screen, tracks.WHITE, (screen_kart_x, screen_kart_y),
+                         (screen_kart_x + math.cos(arrow) * 26, screen_kart_y + math.sin(arrow) * 26), 3)
+
+        # checkpoint (see-through blue box)
+        box = pygame.Surface((checkpoint.w, checkpoint.h), pygame.SRCALPHA)
+        box.fill((0, 220, 255, 80))
+        screen.blit(box, (checkpoint.x - camera_x, checkpoint.y - camera_y))
+        pygame.draw.rect(screen, (0, 220, 255), checkpoint.move(-camera_x, -camera_y), 2)
+
+        # brush outline
+        if mouse_y > TOOLBAR_HEIGHT and tool in PAINT_COLOURS:
+            pygame.draw.circle(screen, tracks.WHITE, (mouse_x, mouse_y), brush, 2)
+
+        # toolbar
+        pygame.draw.rect(screen, (30, 30, 40), (0, 0, screen_w, TOOLBAR_HEIGHT))
+        lines = [
+            ("Editing Track " + str(number) + ": " + tracks.track_name(number), (0, 220, 255)),
+            ("[1] Road  [2] Grass  [3] Wall  [4] Boost  [5] Start Line  [6] Checkpoint", (255, 215, 0)),
+            ("Tool: " + tool + " | Brush: " + str(brush) + " (Scroll) | [R] Rotate Start | [C] Clear", (220, 220, 220)),
+            ("[ENTER] Save | [O] Reset to ORIGINAL | [ESC] Back | Move: WASD / Arrows", (220, 220, 220)),
+        ]
+        for i, (text, colour) in enumerate(lines):
+            screen.blit(font.render(text, True, colour), (15, 6 + i * 21))
+
+        if message_timer > 0:
+            words = font.render(message, True, message_colour)
+            pygame.draw.rect(screen, (0, 0, 0), (10, screen_h - 35, words.get_width() + 20, 28))
+            screen.blit(words, (20, screen_h - 32))
+
+        pygame.display.flip()
