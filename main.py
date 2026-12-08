@@ -1,241 +1,585 @@
-import pygame
 import math
+import pygame
+import tracks
+import track_maker
 
 pygame.init()
+tracks.make_default_tracks()
 
-# Screen, clock, and fonts
-WIDTH, HEIGHT = 640, 480
+# ---------- screen and fonts ----------
+WIDTH, HEIGHT = 800, 600
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
 pygame.display.set_caption("RG's Kart Racer!")
 clock = pygame.time.Clock()
 hud_font = pygame.font.SysFont("Arial", 22, bold=True)
 title_font = pygame.font.SysFont("Arial", 44, bold=True)
 menu_font = pygame.font.SysFont("Arial", 24)
+small_font = pygame.font.SysFont("Arial", 17)
+big_font = pygame.font.SysFont("Arial", 110, bold=True)
 
-# Track and full-lane hitboxes (covers inner grass to outer wall)
-track = pygame.image.load("track.png").convert()
-track_w, track_h = track.get_size()
-checkpoint = pygame.Rect(track_w // 2, 0, track_w // 2, track_h)
-finish_line = pygame.Rect(0, 420, track_w // 2, 60)
-
-state = "START"
-mode = "MANUAL"
+# ---------- settings ----------
 TOTAL_LAPS = 3
 
-def reset_game():
-    global kart_x, kart_y, angle, drift_angle, speed, max_speed
-    global drifting, drift_dir, drift_charge, boost_timer
-    global lap, passed_checkpoint, timer, final_time
-    kart_x, kart_y = 220.0, 560.0
-    angle = -math.pi / 2
-    drift_angle = 0.0
-    speed = 0.0
-    max_speed = 8.0
-    drifting = False
-    drift_dir = 0
-    drift_charge = 0.0
-    boost_timer = 0.0
-    lap = 1
-    passed_checkpoint = False
-    timer = 0.0
-    final_time = 0.0
+NORMAL_MAX_SPEED = 8.0
+GRASS_MAX_SPEED = 3.0
+BOOST_SPEED = 11.5
+MAX_REVERSE_SPEED = -3.0
+MIN_DRIFT_SPEED = 1.5
+ACCELERATION = 0.2
+FRICTION = 0.95
 
-reset_game()
+BOOST_PAD_TIME = 0.25
+SMALL_BOOST_TIME = 0.4        # mini-turbo from a short drift
+BIG_BOOST_TIME = 0.75         # mini-turbo from a long drift
+SMALL_DRIFT_CHARGE = 0.8      # seconds of drifting needed
+BIG_DRIFT_CHARGE = 1.8
+
+NORMAL_STEER = 0.022
+AUTO_STEER = 0.062
+DRIFT_TURN = 0.045
+DRIFT_STEER = 0.025
+
+PLAYER_1_KEYS = {"up": pygame.K_UP, "down": pygame.K_DOWN, "left": pygame.K_LEFT,
+                 "right": pygame.K_RIGHT, "drift": pygame.K_SPACE}
+PLAYER_2_KEYS = {"up": pygame.K_w, "down": pygame.K_s, "left": pygame.K_a,
+                 "right": pygame.K_d, "drift": pygame.K_LSHIFT}
+
+MENU_ITEMS = ["PLAY", "PLAYERS", "DRIFT", "TRACK MAKER", "QUIT"]
+
+
+# ---------- game variables ----------
+state = "MENU"          # MENU, SELECT, COUNTDOWN, PLAYING, PAUSED, WIN
 running = True
+menu_choice = 0
+players = 1
+mode = "MANUAL"         # drifting: MANUAL or AUTOMATIC
+select_mode = "play"    # on the track screen we are either choosing a track to "play" or to "edit"
+track_number = 1
+preview = None
+message = ""
+message_timer = 0.0
+confirm_reset = False
 
-while running:
-    dt = clock.tick(60) / 1000.0
+track = None
+karts = []
+timer = 0.0
+countdown = 0.0
+go_timer = 0.0
+winner = None
+paused_from = "PLAYING"
 
-    # Menu and keyboard controls
-    for event in pygame.event.get():
-        if event.type == pygame.QUIT:
-            running = False
-        if event.type == pygame.KEYDOWN:
-            if state == "START":
-                if event.key == pygame.K_TAB:
-                    mode = "AUTOMATIC" if mode == "MANUAL" else "MANUAL"
-                elif event.key == pygame.K_SPACE or event.key == pygame.K_RETURN:
-                    reset_game()
-                    state = "PLAYING"
-            elif state == "PLAYING":
-                if event.key == pygame.K_p or event.key == pygame.K_ESCAPE:
-                    state = "PAUSED"
-            elif state == "PAUSED":
-                if event.key == pygame.K_p or event.key == pygame.K_ESCAPE:
-                    state = "PLAYING"
-                elif event.key == pygame.K_r:
-                    reset_game()
-                    state = "PLAYING"
-                elif event.key == pygame.K_m:
-                    state = "START"
-            elif state == "WIN":
-                if event.key == pygame.K_SPACE or event.key == pygame.K_r:
-                    reset_game()
-                    state = "PLAYING"
-                elif event.key == pygame.K_m:
-                    state = "START"
 
-    # Start screen
-    if state == "START":
-        screen.fill((30, 30, 40))
-        title = title_font.render("RG's KART RACER", True, (255, 215, 0))
-        mode_msg = menu_font.render("Drift Setting: " + mode + "  (Press TAB to switch)", True, (0, 220, 255))
-        if mode == "MANUAL":
-            help_msg = menu_font.render("Arrows to Drive  |  Hold SPACE to Drift & Mini-Turbo", True, (220, 220, 220))
-        else:
-            help_msg = menu_font.render("Arrows to Drive  |  Tight Handling (No Drift Needed)", True, (220, 220, 220))
-        start_msg = menu_font.render("Press SPACE to Start Race", True, (255, 255, 255))
+# ---------- karts ----------
+def make_kart_picture(body_colour):
+    """Draws a small race kart facing right."""
+    picture = pygame.Surface((56, 40), pygame.SRCALPHA)
+    black = (25, 25, 30)
+    for wheel in [(8, 3, 15, 9), (8, 28, 15, 9), (36, 4, 11, 8), (36, 28, 11, 8)]:
+        pygame.draw.rect(picture, black, wheel, border_radius=3)         # four wheels
+    pygame.draw.rect(picture, black, (2, 9, 6, 22))                      # rear wing
+    pygame.draw.rect(picture, black, (50, 11, 5, 18))                    # front wing
+    body = [(8, 13), (30, 12), (44, 15), (52, 18), (52, 22), (44, 25), (30, 28), (8, 27)]
+    pygame.draw.polygon(picture, body_colour, body)
+    pygame.draw.polygon(picture, black, body, 2)
+    pygame.draw.line(picture, (255, 255, 255), (10, 20), (51, 20), 2)    # racing stripe
+    pygame.draw.circle(picture, (245, 245, 245), (24, 20), 5)            # driver's helmet
+    pygame.draw.rect(picture, black, (25, 18, 3, 4))                     # visor
+    return picture
 
-        screen.blit(title, (WIDTH // 2 - title.get_width() // 2, 110))
-        screen.blit(mode_msg, (WIDTH // 2 - mode_msg.get_width() // 2, 200))
-        screen.blit(help_msg, (WIDTH // 2 - help_msg.get_width() // 2, 250))
-        screen.blit(start_msg, (WIDTH // 2 - start_msg.get_width() // 2, 330))
 
-    # Active race, pause, and win screens
+def make_kart(name, colour, keys):
+    kart = {"name": name, "colour": colour, "keys": keys, "picture": make_kart_picture(colour)}
+    return kart
+
+
+def reset_kart(kart, x, y, angle):
+    kart["x"] = x
+    kart["y"] = y
+    kart["angle"] = angle
+    kart["speed"] = 0.0
+    kart["drifting"] = False
+    kart["drift_dir"] = 0
+    kart["drift_charge"] = 0.0
+    kart["boost_timer"] = 0.0
+    kart["lap"] = 1
+    kart["passed_checkpoint"] = False
+    kart["was_on_finish"] = False
+    kart["finished"] = False
+    kart["finish_time"] = 0.0
+
+
+def get_colour(x, y):
+    """The colour of the track at a point. Off the edge counts as a wall."""
+    x = int(x)
+    y = int(y)
+    if x < 0 or y < 0 or x >= track["picture"].get_width() or y >= track["picture"].get_height():
+        return tracks.RED
+    return track["picture"].get_at((x, y))[:3]
+
+
+def touching_wall(x, y):
+    """Checks the middle of the kart and four points around it."""
+    for dx, dy in [(0, 0), (10, 0), (-10, 0), (0, 10), (0, -10)]:
+        if get_colour(x + dx, y + dy) == tracks.RED:
+            return True
+    return False
+
+
+def stop_drift(kart):
+    kart["drifting"] = False
+    kart["drift_dir"] = 0
+    kart["drift_charge"] = 0.0
+
+
+def update_kart(kart, keys, dt, timer):
+    up = keys[kart["keys"]["up"]]
+    down = keys[kart["keys"]["down"]]
+    left = keys[kart["keys"]["left"]]
+    right = keys[kart["keys"]["right"]]
+    drift_key = keys[kart["keys"]["drift"]]
+    old_x = kart["x"]
+
+    # What are we driving on?
+    max_speed = NORMAL_MAX_SPEED
+    colour = get_colour(kart["x"], kart["y"])
+    if colour == tracks.GREEN:
+        max_speed = GRASS_MAX_SPEED
+    elif colour == tracks.YELLOW:
+        kart["boost_timer"] = BOOST_PAD_TIME
+    if kart["boost_timer"] > 0:
+        kart["boost_timer"] -= dt
+        max_speed = BOOST_SPEED
+        kart["speed"] = BOOST_SPEED
+
+    # Speed up, brake, or slow down by itself
+    if up:
+        kart["speed"] += ACCELERATION
+    elif down:
+        kart["speed"] -= ACCELERATION
     else:
-        if state == "PLAYING":
-            timer += dt
-            keys = pygame.key.get_pressed()
+        kart["speed"] *= FRICTION
+    kart["speed"] = max(MAX_REVERSE_SPEED, min(max_speed, kart["speed"]))
 
-            # Check track surface colour
-            px, py = int(kart_x), int(kart_y)
-            if px >= 0 and px < track_w and py >= 0 and py < track_h:
-                colour = track.get_at((px, py))[:3]
+    # turn is -1 for left, 1 for right, 0 for straight (and flips when reversing)
+    turn = int(right) - int(left)
+    if kart["speed"] < 0:
+        turn = -turn
+
+    # Steering and drifting
+    if mode == "AUTOMATIC":
+        stop_drift(kart)
+        if abs(kart["speed"]) > 0.1:
+            kart["angle"] += turn * AUTO_STEER
+    else:
+        if drift_key and not kart["drifting"] and kart["speed"] > MIN_DRIFT_SPEED and turn != 0:
+            kart["drifting"] = True
+            kart["drift_dir"] = turn
+        if kart["drifting"] and not drift_key:
+            # Let go of the drift button: get a mini-turbo if we drifted for long enough
+            if kart["drift_charge"] >= BIG_DRIFT_CHARGE:
+                kart["boost_timer"] = BIG_BOOST_TIME
+            elif kart["drift_charge"] >= SMALL_DRIFT_CHARGE:
+                kart["boost_timer"] = SMALL_BOOST_TIME
+            stop_drift(kart)
+        elif kart["drifting"] and kart["speed"] <= MIN_DRIFT_SPEED:
+            stop_drift(kart)
+
+        if kart["drifting"]:
+            if turn == kart["drift_dir"]:
+                kart["drift_charge"] += dt * 1.6      # steering into the drift charges faster
             else:
-                colour = (255, 0, 0)
+                kart["drift_charge"] += dt
+            kart["angle"] += DRIFT_TURN * kart["drift_dir"] + DRIFT_STEER * turn
+        elif abs(kart["speed"]) > 0.1:
+            kart["angle"] += turn * NORMAL_STEER
 
-            if colour == (34, 139, 34):
-                max_speed = 3.0
-            elif colour == (255, 255, 0):
-                boost_timer = 0.25
-                max_speed = 11.5
-                speed = 11.5
-            else:
-                max_speed = 8.0
+    # Move the kart. Try sideways first then up/down, so we can slide along walls.
+    new_x = kart["x"] + math.cos(kart["angle"]) * kart["speed"]
+    new_y = kart["y"] + math.sin(kart["angle"]) * kart["speed"]
+    hit_x = touching_wall(new_x, kart["y"])
+    if not hit_x:
+        kart["x"] = new_x
+    hit_y = touching_wall(kart["x"], new_y)
+    if not hit_y:
+        kart["y"] = new_y
+    if hit_x and hit_y:
+        kart["speed"] = -kart["speed"] * 0.5      # head-on crash: bounce back
+    elif hit_x or hit_y:
+        kart["speed"] *= 0.9                      # scraping a wall
+    if hit_x or hit_y:
+        kart["boost_timer"] = 0.0
+        stop_drift(kart)
 
-            if boost_timer > 0:
-                boost_timer -= dt
-                max_speed = 11.5
-                if speed < 11.5:
-                    speed = 11.5
+    # Checkpoint and laps. A lap only counts if you went through the checkpoint first.
+    if track["checkpoint"].collidepoint(kart["x"], kart["y"]):
+        kart["passed_checkpoint"] = True
+    on_finish = track["finish"].collidepoint(kart["x"], kart["y"])
+    if on_finish and not kart["was_on_finish"] and kart["passed_checkpoint"] and kart["speed"] > 0:
+        kart["passed_checkpoint"] = False
+        if kart["lap"] < TOTAL_LAPS:
+            kart["lap"] += 1
+        else:
+            kart["finished"] = True
+            kart["finish_time"] = timer
+    kart["was_on_finish"] = on_finish
 
-            # Acceleration and braking
-            if keys[pygame.K_UP]:
-                speed += 0.2
-            elif keys[pygame.K_DOWN]:
-                speed -= 0.2
-            else:
-                speed *= 0.95
 
-            speed = max(-3.0, min(max_speed, speed))
+def draw_kart(surface, kart, camera_x, camera_y):
+    x = kart["x"] - camera_x
+    y = kart["y"] - camera_y
+    drift_lean = 0.35 * kart["drift_dir"]          # the kart points a bit sideways when drifting
+    angle = kart["angle"] + drift_lean
+    behind_x = int(x - math.cos(angle) * 28)
+    behind_y = int(y - math.sin(angle) * 28)
 
-            # Steering and drifting
-            left = keys[pygame.K_LEFT]
-            right = keys[pygame.K_RIGHT]
+    if kart["boost_timer"] > 0:
+        pygame.draw.circle(surface, (255, 140, 0), (behind_x, behind_y), 9)       # boost flame
+    if kart["drifting"]:
+        if kart["drift_charge"] >= BIG_DRIFT_CHARGE:
+            pygame.draw.circle(surface, (255, 140, 0), (behind_x, behind_y), 9)   # orange = big turbo ready
+        elif kart["drift_charge"] >= SMALL_DRIFT_CHARGE:
+            pygame.draw.circle(surface, (0, 200, 255), (behind_x, behind_y), 7)   # blue = small turbo ready
+        else:
+            pygame.draw.circle(surface, (255, 255, 255), (behind_x, behind_y), 5)
 
-            if mode == "MANUAL":
-                if keys[pygame.K_SPACE]:
-                    if drifting == False and speed > 1.5:
-                        if left:
-                            drifting = True
-                            drift_dir = -1
-                        elif right:
-                            drifting = True
-                            drift_dir = 1
-                    elif drifting == True and speed <= 1.5:
-                        drifting = False
-                        drift_dir = 0
-                        drift_charge = 0.0
+    picture = pygame.transform.rotate(kart["picture"], -math.degrees(angle))
+    surface.blit(picture, picture.get_rect(center=(int(x), int(y))))
+
+
+# ---------- drawing helpers ----------
+def write(text, font, colour, x, y):
+    """Writes text centred on (x, y) with a dark shadow."""
+    shadow = font.render(text, True, (0, 0, 0))
+    words = font.render(text, True, colour)
+    rect = words.get_rect(center=(x, y))
+    screen.blit(shadow, (rect.x + 2, rect.y + 2))
+    screen.blit(words, rect)
+
+
+def draw_view(area, followed):
+    """Draws what one player sees (a camera that follows their kart) inside the rectangle 'area'."""
+    view = screen.subsurface(area)
+    view.fill(tracks.RED)
+    camera_x = int(followed["x"] - area.width / 2)
+    camera_y = int(followed["y"] - area.height / 2)
+    view.blit(track["picture"], (-camera_x, -camera_y))
+    for kart in karts:
+        if kart is not followed:
+            draw_kart(view, kart, camera_x, camera_y)
+    draw_kart(view, followed, camera_x, camera_y)       # the player's own kart goes on top
+
+    # HUD
+    lap = min(followed["lap"], TOTAL_LAPS)
+    texts = [("Lap: " + str(lap) + " / " + str(TOTAL_LAPS), (255, 255, 255)),
+             ("Time: " + str(round(timer, 2)) + "s", (255, 255, 255))]
+    if players == 1:
+        texts.append(("Drift: " + mode, (0, 220, 255)))
+    else:
+        texts.append((followed["name"], followed["colour"]))
+    for i, (text, colour) in enumerate(texts):
+        view.blit(hud_font.render(text, True, (0, 0, 0)), (22, 16 + i * 30))
+        view.blit(hud_font.render(text, True, colour), (20, 14 + i * 30))
+
+
+def controls_help():
+    if players == 2:
+        return ["P1: Arrow keys + SPACE (drift)", "P2: W A S D + LEFT SHIFT (drift)"]
+    if mode == "MANUAL":
+        return ["Arrows to Drive  |  Hold SPACE to Drift & Mini-Turbo"]
+    return ["Arrows to Drive  |  Tight Handling (No Drift Needed)"]
+
+
+def show_message(text, seconds=3.0):
+    global message, message_timer
+    message = text
+    message_timer = seconds
+
+
+# ---------- changing screens ----------
+def load_preview():
+    """Loads the small picture of the chosen track for the track screen."""
+    global preview
+    picture = tracks.load_track(track_number)["picture"]
+    preview = pygame.transform.smoothscale(picture, (320, 320))
+
+
+def open_track_screen(what_for):
+    global state, select_mode, confirm_reset, message_timer
+    state = "SELECT"
+    select_mode = what_for
+    confirm_reset = False
+    message_timer = 0
+    load_preview()
+
+
+def start_race():
+    global state, track, karts, timer, countdown, winner
+    track = tracks.load_track(track_number)
+    angle = track["angle"]
+    # (side_x, side_y) points sideways from the way the karts face
+    side_x = -math.sin(angle)
+    side_y = math.cos(angle)
+    if players == 1:
+        karts = [make_kart("PLAYER 1", (0, 110, 255), PLAYER_1_KEYS)]
+        reset_kart(karts[0], track["start_x"], track["start_y"], angle)
+    else:
+        karts = [make_kart("PLAYER 1", (0, 110, 255), PLAYER_1_KEYS),
+                 make_kart("PLAYER 2", (255, 70, 170), PLAYER_2_KEYS)]
+        reset_kart(karts[0], track["start_x"] - side_x * 18, track["start_y"] - side_y * 18, angle)
+        reset_kart(karts[1], track["start_x"] + side_x * 18 - math.cos(angle) * 14,
+                   track["start_y"] + side_y * 18 - math.sin(angle) * 14, angle)
+    timer = 0.0
+    countdown = 3.0
+    winner = None
+    state = "COUNTDOWN"
+
+
+def open_track_maker():
+    global running
+    if track_maker.run(screen, clock, track_number):
+        running = False          # the window was closed inside the editor
+    load_preview()
+
+
+# ---------- keyboard for each screen ----------
+def menu_keys(key):
+    global menu_choice, players, mode, running
+    item = MENU_ITEMS[menu_choice]
+    if key == pygame.K_UP:
+        menu_choice = (menu_choice - 1) % len(MENU_ITEMS)
+    elif key == pygame.K_DOWN:
+        menu_choice = (menu_choice + 1) % len(MENU_ITEMS)
+    elif key == pygame.K_TAB:
+        mode = "AUTOMATIC" if mode == "MANUAL" else "MANUAL"
+    elif key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_RETURN, pygame.K_SPACE):
+        if item == "PLAYERS":
+            players = 3 - players                 # swaps between 1 and 2
+        elif item == "DRIFT":
+            mode = "AUTOMATIC" if mode == "MANUAL" else "MANUAL"
+        elif key == pygame.K_RETURN or key == pygame.K_SPACE:
+            if item == "PLAY":
+                open_track_screen("play")
+            elif item == "TRACK MAKER":
+                open_track_screen("edit")
+            elif item == "QUIT":
+                running = False
+    elif key == pygame.K_ESCAPE:
+        running = False
+
+
+def select_keys(key):
+    global state, track_number, confirm_reset
+    total = tracks.count_tracks()
+    if key != pygame.K_r:
+        confirm_reset = False
+
+    if key == pygame.K_ESCAPE:
+        state = "MENU"
+    elif key == pygame.K_LEFT:
+        track_number = (track_number - 2) % total + 1
+        load_preview()
+    elif key == pygame.K_RIGHT:
+        track_number = track_number % total + 1
+        load_preview()
+    elif key == pygame.K_r:
+        # Reset this track to the original (press twice to be sure)
+        if not tracks.has_original(track_number):
+            show_message("This is a custom track - there is no original to restore.")
+        elif confirm_reset:
+            tracks.reset_track(track_number)
+            confirm_reset = False
+            load_preview()
+            show_message("Track " + str(track_number) + " has been reset to the original!")
+        else:
+            confirm_reset = True
+            show_message("Press R again to reset Track " + str(track_number) + " (your edits will be lost).", 5)
+    elif key == pygame.K_n and select_mode == "edit":
+        track_number = tracks.new_track()
+        load_preview()
+        show_message("New blank track created!")
+    elif key == pygame.K_RETURN or key == pygame.K_SPACE:
+        if select_mode == "play":
+            start_race()
+        else:
+            open_track_maker()
+
+
+def race_keys(key):
+    global state, paused_from
+    if state == "PAUSED":
+        if key == pygame.K_p or key == pygame.K_ESCAPE:
+            state = paused_from
+        elif key == pygame.K_r:
+            start_race()
+        elif key == pygame.K_c:
+            open_track_screen("play")
+        elif key == pygame.K_m:
+            state = "MENU"
+    elif state == "WIN":
+        if key == pygame.K_RETURN or key == pygame.K_r:
+            start_race()
+        elif key == pygame.K_c:
+            open_track_screen("play")
+        elif key == pygame.K_m:
+            state = "MENU"
+    elif key == pygame.K_p or key == pygame.K_ESCAPE:      # COUNTDOWN or PLAYING
+        paused_from = state
+        state = "PAUSED"
+
+
+# ---------- updating ----------
+def update_race(dt):
+    global state, timer, countdown, go_timer, winner
+    if state == "COUNTDOWN":
+        countdown -= dt
+        if countdown <= 0:
+            state = "PLAYING"
+            go_timer = 0.8
+
+    elif state == "PLAYING":
+        timer += dt
+        keys = pygame.key.get_pressed()
+        for kart in karts:
+            update_kart(kart, keys, dt, timer)
+
+        # Two karts can't drive through each other
+        if len(karts) == 2:
+            a, b = karts
+            dx = b["x"] - a["x"]
+            dy = b["y"] - a["y"]
+            distance = math.hypot(dx, dy)
+            if distance < 26:
+                if distance == 0:
+                    dx, distance = 1, 1
+                push = (26 - distance) / 2
+                a["x"] -= dx / distance * push
+                a["y"] -= dy / distance * push
+                b["x"] += dx / distance * push
+                b["y"] += dy / distance * push
+
+        for kart in karts:
+            if kart["finished"]:
+                winner = kart
+                state = "WIN"
+                break
+
+
+# ---------- drawing each screen ----------
+def draw_menu():
+    screen.fill((30, 30, 40))
+    write("RG's KART RACER", title_font, (255, 215, 0), WIDTH // 2, 80)
+    for colour, x in [((0, 110, 255), 100), ((255, 70, 170), WIDTH - 100)]:
+        big_kart = pygame.transform.rotozoom(make_kart_picture(colour), 0, 2.4)
+        screen.blit(big_kart, big_kart.get_rect(center=(x, 80)))
+
+    labels = {
+        "PLAY": "PLAY",
+        "PLAYERS": "Players:  < " + ("1 PLAYER" if players == 1 else "2 PLAYERS (split screen)") + " >",
+        "DRIFT": "Drift Setting:  < " + mode + " >",
+        "TRACK MAKER": "TRACK MAKER",
+        "QUIT": "QUIT",
+    }
+    for i, item in enumerate(MENU_ITEMS):
+        y = 190 + i * 52
+        colour = (220, 220, 220)
+        if i == menu_choice:
+            colour = (255, 215, 0)
+            box = pygame.Rect(140, y - 21, 520, 42)
+            pygame.draw.rect(screen, (55, 55, 80), box, border_radius=10)
+            pygame.draw.rect(screen, (255, 215, 0), box, 2, border_radius=10)
+        write(labels[item], menu_font, colour, WIDTH // 2, y)
+
+    for i, line in enumerate(controls_help()):
+        write(line, small_font, (0, 220, 255), WIDTH // 2, 475 + i * 24)
+    write("UP / DOWN choose  |  LEFT / RIGHT or TAB change  |  ENTER select", small_font, (150, 150, 165), WIDTH // 2, 560)
+
+
+def draw_select():
+    screen.fill((30, 30, 40))
+    if select_mode == "play":
+        write("SELECT YOUR TRACK", title_font, (255, 215, 0), WIDTH // 2, 45)
+    else:
+        write("TRACK MAKER - PICK A TRACK", title_font, (255, 215, 0), WIDTH // 2, 45)
+
+    frame = pygame.Rect(WIDTH // 2 - 166, 100, 332, 332)
+    pygame.draw.rect(screen, (255, 215, 0), frame, border_radius=6)
+    screen.blit(preview, (frame.x + 6, frame.y + 6))
+    pygame.draw.polygon(screen, (255, 215, 0), [(190, 266), (230, 240), (230, 292)])      # left arrow
+    pygame.draw.polygon(screen, (255, 215, 0), [(610, 266), (570, 240), (570, 292)])      # right arrow
+
+    write("Track " + str(track_number) + " of " + str(tracks.count_tracks()) + " - " + tracks.track_name(track_number),
+          menu_font, (255, 255, 255), WIDTH // 2, 460)
+    write("Players: " + str(players) + "   |   Drift: " + mode, small_font, (0, 220, 255), WIDTH // 2, 490)
+    if select_mode == "play":
+        help_text = "LEFT / RIGHT browse  |  ENTER race  |  R reset to original  |  ESC back"
+    else:
+        help_text = "LEFT / RIGHT browse  |  ENTER edit  |  N new track  |  R reset to original  |  ESC back"
+    write(help_text, small_font, (150, 150, 165), WIDTH // 2, 540)
+    if message_timer > 0:
+        write(message, small_font, (255, 190, 60), WIDTH // 2, 570)
+
+
+def draw_race():
+    if players == 1:
+        draw_view(pygame.Rect(0, 0, WIDTH, HEIGHT), karts[0])
+    else:
+        # Player 1 on the top half, Player 2 on the bottom half
+        half = HEIGHT // 2 - 2
+        screen.fill((10, 10, 14))
+        draw_view(pygame.Rect(0, 0, WIDTH, half), karts[0])
+        draw_view(pygame.Rect(0, HEIGHT - half, WIDTH, half), karts[1])
+
+    if state == "COUNTDOWN":
+        write(str(max(1, math.ceil(countdown))), big_font, (255, 215, 0), WIDTH // 2, HEIGHT // 2)
+    elif go_timer > 0:
+        write("GO!", big_font, (80, 255, 120), WIDTH // 2, HEIGHT // 2)
+
+    if state == "PAUSED" or state == "WIN":
+        overlay = pygame.Surface((WIDTH, HEIGHT))
+        overlay.set_alpha(170)
+        screen.blit(overlay, (0, 0))
+    if state == "PAUSED":
+        write("GAME PAUSED", title_font, (255, 255, 255), WIDTH // 2, 230)
+        write("P - Resume   |   R - Restart", menu_font, (220, 220, 220), WIDTH // 2, 300)
+        write("C - Change Track   |   M - Main Menu", menu_font, (220, 220, 220), WIDTH // 2, 335)
+    elif state == "WIN":
+        if players == 1:
+            write("RACE COMPLETE!", title_font, (255, 215, 0), WIDTH // 2, 200)
+        else:
+            write(winner["name"] + " WINS!", title_font, winner["colour"], WIDTH // 2, 200)
+        write("Final Time: " + str(round(winner["finish_time"], 2)) + " seconds", menu_font, (255, 255, 255), WIDTH // 2, 270)
+        write("ENTER - Race Again   |   C - Change Track", menu_font, (220, 220, 220), WIDTH // 2, 340)
+        write("M - Main Menu", menu_font, (220, 220, 220), WIDTH // 2, 375)
+
+
+# ---------- main loop ----------
+if __name__ == "__main__":
+    while running:
+        dt = min(clock.tick(60) / 1000.0, 0.05)
+        if message_timer > 0:
+            message_timer -= dt
+        if go_timer > 0:
+            go_timer -= dt
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            if event.type == pygame.KEYDOWN:
+                if state == "MENU":
+                    menu_keys(event.key)
+                elif state == "SELECT":
+                    select_keys(event.key)
                 else:
-                    if drifting == True:
-                        if drift_charge >= 1.8:
-                            boost_timer = 0.75
-                        elif drift_charge >= 0.8:
-                            boost_timer = 0.4
-                    drifting = False
-                    drift_dir = 0
-                    drift_charge = 0.0
+                    race_keys(event.key)
 
-                if drifting == True:
-                    drift_charge += dt * (1.6 if (drift_dir == -1 and left) or (drift_dir == 1 and right) else 1.0)
-                    angle += 0.045 * drift_dir + (-0.025 if left else 0) + (0.025 if right else 0)
-                    drift_angle = 0.35 * drift_dir
-                else:
-                    drift_angle = 0.0
-                    if abs(speed) > 0.1:
-                        steer_dir = 1 if speed > 0 else -1
-                        angle += (-0.022 if left else 0) * steer_dir + (0.022 if right else 0) * steer_dir
-            else:
-                drifting = False
-                drift_angle = 0.0
-                if abs(speed) > 0.1:
-                    steer_dir = 1 if speed > 0 else -1
-                    angle += (-0.062 if left else 0) * steer_dir + (0.062 if right else 0) * steer_dir
+        update_race(dt)
 
-            # Move kart and bounce cleanly off red walls
-            old_x, old_y = kart_x, kart_y
-            kart_x = max(5, min(track_w - 5, kart_x + math.cos(angle) * speed))
-            kart_y = max(5, min(track_h - 5, kart_y + math.sin(angle) * speed))
+        if state == "MENU":
+            draw_menu()
+        elif state == "SELECT":
+            draw_select()
+        else:
+            draw_race()
+        pygame.display.flip()
 
-            if track.get_at((int(kart_x), int(kart_y)))[:3] == (255, 0, 0):
-                kart_x, kart_y = old_x, old_y
-                boost_timer = 0.0
-                drifting = False
-                drift_charge = 0.0
-                speed = -3.0 if speed > 0 else 3.0
-
-            # Checkpoints and laps
-            if checkpoint.collidepoint(kart_x, kart_y):
-                passed_checkpoint = True
-            if finish_line.collidepoint(kart_x, kart_y) and passed_checkpoint == True:
-                passed_checkpoint = False
-                if lap < TOTAL_LAPS:
-                    lap += 1
-                else:
-                    final_time = timer
-                    state = "WIN"
-
-        # Draw track, kart, sparks, and HUD
-        screen.fill((255, 0, 0))
-        screen.blit(track, (-kart_x + WIDTH // 2, -kart_y + HEIGHT // 2))
-        cx, cy = WIDTH // 2, HEIGHT // 2
-        visual_angle = angle + drift_angle
-
-        if drifting == True and mode == "MANUAL":
-            sx = int(cx - math.cos(visual_angle) * 18)
-            sy = int(cy - math.sin(visual_angle) * 18)
-            if drift_charge >= 1.8:
-                pygame.draw.circle(screen, (255, 140, 0), (sx, sy), 9)
-            elif drift_charge >= 0.8:
-                pygame.draw.circle(screen, (0, 200, 255), (sx, sy), 7)
-            else:
-                pygame.draw.circle(screen, (255, 255, 255), (sx, sy), 5)
-
-        pygame.draw.circle(screen, (0, 100, 255), (cx, cy), 14)
-        pygame.draw.line(screen, (255, 255, 255), (cx, cy), (cx + math.cos(visual_angle) * 22, cy + math.sin(visual_angle) * 22), 3)
-        screen.blit(hud_font.render("Lap: " + str(lap) + " / " + str(TOTAL_LAPS), True, (255, 255, 255)), (20, 20))
-        screen.blit(hud_font.render("Time: " + str(round(timer, 2)) + "s", True, (255, 255, 255)), (20, 50))
-        screen.blit(hud_font.render("Drift: " + mode, True, (0, 220, 255)), (20, 80))
-
-        # Pause and Win overlays
-        if state == "PAUSED" or state == "WIN":
-            overlay = pygame.Surface((WIDTH, HEIGHT))
-            overlay.set_alpha(170)
-            overlay.fill((0, 0, 0))
-            screen.blit(overlay, (0, 0))
-            if state == "PAUSED":
-                t1 = title_font.render("GAME PAUSED", True, (255, 255, 255))
-                t2 = menu_font.render("P - Resume   |   R - Restart   |   M - Main Menu", True, (220, 220, 220))
-                screen.blit(t1, (WIDTH // 2 - t1.get_width() // 2, 160))
-                screen.blit(t2, (WIDTH // 2 - t2.get_width() // 2, 250))
-            else:
-                t1 = title_font.render("RACE COMPLETE!", True, (255, 215, 0))
-                t2 = menu_font.render("Final Time: " + str(round(final_time, 2)) + " seconds", True, (255, 255, 255))
-                t3 = menu_font.render("SPACE - Play Again   |   M - Main Menu", True, (220, 220, 220))
-                screen.blit(t1, (WIDTH // 2 - t1.get_width() // 2, 140))
-                screen.blit(t2, (WIDTH // 2 - t2.get_width() // 2, 220))
-                screen.blit(t3, (WIDTH // 2 - t3.get_width() // 2, 290))
-
-    pygame.display.flip()
-
-pygame.quit()
+    pygame.quit()
