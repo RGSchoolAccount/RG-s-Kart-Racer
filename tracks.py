@@ -81,6 +81,7 @@ def load_track(number, draw_finish=True):
         "angle": data["angle"],
         "finish": pygame.Rect(data["finish_line"]),
         "checkpoint": pygame.Rect(data["checkpoint"]),
+        "item_boxes": [list(pos) for pos in data.get("item_boxes", [])],
     }
     if draw_finish:
         pygame.draw.rect(picture, WHITE, track["finish"])
@@ -167,12 +168,13 @@ def new_track(size=SIZE):
     picture = blank_picture(size)
     start_y = size // 2 + 12
     pygame.draw.circle(picture, GREY, (220, start_y - 32), 110)
-    save_built_track(number, FOLDER, (picture, 220, start_y, -90, size - 300, size // 2 - 50))
+    save_built_track(number, FOLDER, (picture, 220, start_y, -90, size - 300, size // 2 - 50, []))
     return number
 
 
 def save_built_track(number, folder, built):
-    picture, start_x, start_y, direction, checkpoint_x, checkpoint_y = built
+    picture, start_x, start_y, direction, checkpoint_x, checkpoint_y = built[:6]
+    item_boxes = built[6] if len(built) > 6 else []
     finish, kart_x, kart_y = make_start(start_x, start_y, direction)
     data = {
         "kart_x": round(kart_x, 1),
@@ -180,12 +182,13 @@ def save_built_track(number, folder, built):
         "angle": math.radians(direction),
         "finish_line": [finish.x, finish.y, finish.w, finish.h],
         "checkpoint": [checkpoint_x - 80, checkpoint_y - 80, 160, 160],
+        "item_boxes": item_boxes,
     }
     save_track(number, picture, data, folder)
 
 
 # Each function below draws one track and returns:
-#   (picture, start line x, start line y, driving direction, checkpoint x, checkpoint y)
+#   (picture, start line x, start line y, driving direction, checkpoint x, checkpoint y, item_boxes)
 
 def build_track_1():
     """Your original track."""
@@ -193,7 +196,8 @@ def build_track_1():
     pygame.draw.rect(picture, GREY, (150, 150, 700, 700), border_radius=250)
     pygame.draw.rect(picture, GREEN, (290, 290, 420, 420), border_radius=130)
     pygame.draw.rect(picture, YELLOW, (480, 170, 60, 100))
-    return picture, 220, 512, -90, 780, 500
+    boxes = [[380, 220], [620, 220], [780, 380], [500, 780]]
+    return picture, 220, 512, -90, 780, 500, boxes
 
 
 def build_track_2():
@@ -203,7 +207,8 @@ def build_track_2():
     pygame.draw.ellipse(picture, GREEN, (260, 340, 480, 320))
     pygame.draw.rect(picture, YELLOW, (470, 220, 60, 100))
     pygame.draw.rect(picture, YELLOW, (470, 680, 60, 100))
-    return picture, 180, 500, -90, 820, 500
+    boxes = [[360, 270], [640, 270], [360, 730], [640, 730]]
+    return picture, 180, 500, -90, 820, 500, boxes
 
 
 def build_track_3():
@@ -213,7 +218,8 @@ def build_track_3():
     pygame.draw.rect(picture, GREEN, (240, 390, 520, 220), border_radius=110)
     pygame.draw.rect(picture, YELLOW, (370, 270, 60, 100))
     pygame.draw.rect(picture, YELLOW, (620, 630, 60, 100))
-    return picture, 580, 320, 0, 500, 680
+    boxes = [[300, 320], [720, 320], [380, 680], [720, 680]]
+    return picture, 580, 320, 0, 500, 680, boxes
 
 
 def build_track_4():
@@ -225,7 +231,8 @@ def build_track_4():
         pygame.draw.circle(picture, GREY, corners[i], 70)       # round off each corner
     pygame.draw.rect(picture, YELLOW, (164, 370, 100, 60))
     pygame.draw.rect(picture, YELLOW, (736, 560, 100, 60))
-    return picture, 214, 500, -90, 786, 500
+    boxes = [[357, 252], [643, 252], [643, 748], [357, 748]]
+    return picture, 214, 500, -90, 786, 500, boxes
 
 
 def build_track_5():
@@ -238,7 +245,8 @@ def build_track_5():
     pygame.draw.rect(picture, YELLOW, (170, 220, 100, 60))
     pygame.draw.rect(picture, YELLOW, (350, 170, 60, 100))
     pygame.draw.rect(picture, YELLOW, (450, 730, 60, 100))
-    return picture, 220, 400, -90, 780, 600
+    boxes = [[430, 350], [220, 650], [620, 780], [620, 570]]
+    return picture, 220, 400, -90, 780, 600, boxes
 
 
 def build_track_6():
@@ -258,7 +266,8 @@ def build_track_6():
     for corner in [(85, 85), (915, 85), (85, 915), (915, 915)]:
         pygame.draw.circle(picture, DEEP_WATER, corner, 45)
     pygame.draw.rect(picture, YELLOW, (400, 760, 60, 100))
-    return picture, 190, 500, -90, 810, 500
+    boxes = [[350, 210], [650, 210], [810, 380], [620, 810]]
+    return picture, 190, 500, -90, 810, 500, boxes
 
 
 BUILDERS = [build_track_1, build_track_2, build_track_3, build_track_4, build_track_5, build_track_6]
