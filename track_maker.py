@@ -1,10 +1,3 @@
-"""
-track_maker.py - the track editor. Open it from the main menu (TRACK MAKER).
-
-Keys:  1-8 pick a tool (or click the buttons) | mouse paints | scroll = brush size
-       R rotate start | Z arena size | ENTER save | O reset to original | C clear
-       WASD / arrows move the camera | ESC back
-"""
 import math
 import pygame
 import tracks
@@ -22,6 +15,7 @@ TOOLS = [
     ("CHECKPOINT", "Checkpoint", (0, 220, 255)),
     ("SHALLOW", "Shallow", tracks.LIGHT_WATER),
     ("DEEP", "Deep", tracks.DEEP_WATER),
+    ("BOX", "Item Box", (255, 130, 220)),
 ]
 PAINT_COLOURS = {"ROAD": tracks.GREY, "GRASS": tracks.GREEN, "WALL": tracks.RED, "BOOST": tracks.YELLOW,
                  "SHALLOW": tracks.LIGHT_WATER, "DEEP": tracks.DEEP_WATER}
@@ -49,7 +43,7 @@ def run(screen, clock, number):
     """Edits track number 'number'. Returns True if the window was closed."""
     screen_w, screen_h = screen.get_size()
     font = pygame.font.SysFont("Arial", 18, bold=True)
-    button_font = pygame.font.SysFont("Arial", 15, bold=True)
+    button_font = pygame.font.SysFont("Arial", 14, bold=True)
     hint_font = pygame.font.SysFont("Arial", 15)
     pygame.display.set_caption("RG's Kart Racer - Track Maker")
 
@@ -58,6 +52,7 @@ def run(screen, clock, number):
     picture = track["picture"]
     finish = track["finish"]
     checkpoint = track["checkpoint"]
+    item_boxes = track["item_boxes"]
     kart_x = track["start_x"]
     kart_y = track["start_y"]
     direction = round(math.degrees(track["angle"]) / 90) * 90      # -90 up, 0 right, 90 down, 180 left
@@ -65,7 +60,7 @@ def run(screen, clock, number):
         direction = 180
 
     # The tool buttons along the top (one rectangle each)
-    button_rects = [pygame.Rect(8 + i * 98, 38, 94, 44) for i in range(len(TOOLS))]
+    button_rects = [pygame.Rect(8 + i * 87, 38, 83, 44) for i in range(len(TOOLS))]
 
     camera_x = 0
     camera_y = 0
@@ -118,6 +113,23 @@ def run(screen, clock, number):
                         finish, kart_x, kart_y = tracks.make_start(world_x, world_y, direction)
                     elif tool == "CHECKPOINT":
                         checkpoint = pygame.Rect(world_x - 80, world_y - 80, 160, 160)
+                    elif tool == "BOX":
+                        # Click an existing box to remove it, or click empty space to add one
+                        removed = False
+                        for pos in list(item_boxes):
+                            if math.hypot(pos[0] - world_x, pos[1] - world_y) < 22:
+                                item_boxes.remove(pos)
+                                removed = True
+                                break
+                        if not removed:
+                            item_boxes.append([world_x, world_y])
+
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 3 and on_canvas:
+                # Right-click also removes a nearby item box
+                for pos in list(item_boxes):
+                    if math.hypot(pos[0] - world_x, pos[1] - world_y) < 22:
+                        item_boxes.remove(pos)
+                        break
 
             if event.type == pygame.KEYDOWN:
                 # Pressing any other key cancels a "press again to confirm"
@@ -128,7 +140,7 @@ def run(screen, clock, number):
                 if event.key != pygame.K_z:
                     confirm_shrink = False
 
-                if pygame.K_1 <= event.key <= pygame.K_8:
+                if pygame.K_1 <= event.key <= pygame.K_9:
                     tool = TOOLS[event.key - pygame.K_1][0]
 
                 elif event.key == pygame.K_r:
@@ -155,12 +167,14 @@ def run(screen, clock, number):
                         message, message_colour, message_timer = "Press Z again to SHRINK the arena (anything outside is cut off)!", (255, 190, 60), 5
                     else:
                         picture = tracks.resize_picture(picture, new_size)
+                        item_boxes = [pos for pos in item_boxes if inside.collidepoint(pos[0], pos[1])]
                         confirm_shrink = False
                         message, message_colour, message_timer = "Arena size: " + tracks.arena_name(new_size), (0, 255, 140), 3
 
                 elif event.key == pygame.K_c:
                     if confirm_clear:
                         picture = tracks.blank_picture(picture.get_width())
+                        item_boxes = []
                         confirm_clear = False
                         message, message_colour, message_timer = "Canvas cleared!", (0, 255, 140), 3
                     else:
@@ -190,6 +204,7 @@ def run(screen, clock, number):
                             "angle": math.radians(direction),
                             "finish_line": [finish.x, finish.y, finish.w, finish.h],
                             "checkpoint": [checkpoint.x, checkpoint.y, checkpoint.w, checkpoint.h],
+                            "item_boxes": item_boxes,
                         }
                         tracks.save_track(number, picture, data)
                         message, message_colour, message_timer = "SAVED track" + str(number) + "!", (0, 255, 140), 3
@@ -231,14 +246,24 @@ def run(screen, clock, number):
         screen.blit(box, (checkpoint.x - camera_x, checkpoint.y - camera_y))
         pygame.draw.rect(screen, CYAN, checkpoint.move(-camera_x, -camera_y), 2)
 
+        # mystery boxes
+        for bx, by in item_boxes:
+            sx, sy = int(bx - camera_x), int(by - camera_y)
+            rect = pygame.Rect(sx - 14, sy - 14, 28, 28)
+            pygame.draw.rect(screen, (255, 130, 220), rect, border_radius=6)
+            pygame.draw.rect(screen, GOLD, rect, 2, border_radius=6)
+            q = button_font.render("?", True, (255, 255, 255))
+            screen.blit(q, q.get_rect(center=(sx, sy)))
+
         # brush outline
         if on_canvas and tool in PAINT_COLOURS:
             pygame.draw.circle(screen, tracks.WHITE, (mouse_x, mouse_y), brush, 2)
+        elif on_canvas and tool == "BOX":
+            pygame.draw.rect(screen, GOLD, (mouse_x - 14, mouse_y - 14, 28, 28), 2, border_radius=6)
 
         # ----- top toolbar -----
         pygame.draw.rect(screen, PANEL, (0, 0, screen_w, TOOLBAR_HEIGHT))
         pygame.draw.line(screen, LINE, (0, TOOLBAR_HEIGHT), (screen_w, TOOLBAR_HEIGHT), 2)
-
         title = font.render("Editing Track " + str(number) + ": " + tracks.track_name(number), True, CYAN)
         screen.blit(title, (15, 8))
         info = font.render("Brush: " + str(brush) + "   |   Arena: " + tracks.arena_name(picture.get_width()), True, LIGHT)
@@ -249,10 +274,10 @@ def run(screen, clock, number):
             selected = name == tool
             pygame.draw.rect(screen, (55, 55, 80) if selected else (40, 40, 52), rect, border_radius=8)
             pygame.draw.rect(screen, GOLD if selected else LINE, rect, 2 if selected else 1, border_radius=8)
-            swatch = pygame.Rect(rect.x + 8, rect.y + 7, 16, 16)
+            swatch = pygame.Rect(rect.x + 6, rect.y + 7, 14, 14)
             pygame.draw.rect(screen, colour, swatch, border_radius=3)
             pygame.draw.rect(screen, (0, 0, 0), swatch, 1, border_radius=3)
-            screen.blit(button_font.render(str(i + 1), True, GOLD if selected else LIGHT), (rect.x + 32, rect.y + 6))
+            screen.blit(button_font.render(str(i + 1), True, GOLD if selected else LIGHT), (rect.x + 26, rect.y + 6))
             words = button_font.render(label, True, GOLD if selected else LIGHT)
             screen.blit(words, words.get_rect(center=(rect.centerx, rect.y + 32)))
 
@@ -260,7 +285,7 @@ def run(screen, clock, number):
         bar = pygame.Rect(0, screen_h - HINT_BAR_HEIGHT, screen_w, HINT_BAR_HEIGHT)
         pygame.draw.rect(screen, PANEL, bar)
         pygame.draw.line(screen, LINE, bar.topleft, bar.topright, 2)
-        hints = "ENTER Save  |  R Rotate  |  Z Arena size  |  C Clear  |  O Original  |  ESC Back  |  Scroll Brush  |  WASD Move"
+        hints = "ENTER Save  |  R Rotate  |  Z Size  |  C Clear  |  O Original  |  ESC Back  |  Right-Click Del Box  |  WASD Move"
         words = hint_font.render(hints, True, (170, 170, 185))
         screen.blit(words, words.get_rect(center=bar.center))
 
