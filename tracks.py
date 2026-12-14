@@ -18,11 +18,17 @@ RED = (255, 0, 0)         # wall
 GREEN = (34, 139, 34)     # grass (slow)
 GREY = (100, 100, 100)    # road
 YELLOW = (255, 255, 0)    # boost pad
+LIGHT_WATER = (100, 200, 255)   # shallow water (slows you down a little)
+DEEP_WATER = (10, 40, 140)      # deep water (sends you back to the road)
 WHITE = (255, 255, 255)   # finish line (drawn by the game, not saved in the picture)
 
-SIZE = 1000
+SIZE = 1000          # the size of the original tracks
+BORDER = 40          # thickness of the red wall around the edge of the arena
 
-NAMES = {1: "Classic Loop", 2: "Speedway Oval", 3: "Long Stadium", 4: "Hexagon", 5: "L-Shape"}
+# The arena sizes you can pick in the track maker (the arena is square)
+ARENA_SIZES = [("Small", 1000), ("Medium", 1500), ("Large", 2000)]
+
+NAMES = {1: "Classic Loop", 2: "Speedway Oval", 3: "Long Stadium", 4: "Hexagon", 5: "L-Shape", 6: "Lake Loop"}
 
 
 # ---------- file names ----------
@@ -101,19 +107,67 @@ def reset_track(number):
     return True
 
 
-def blank_picture():
-    picture = pygame.Surface((SIZE, SIZE))
+def is_custom(number):
+    """True for tracks the player made (anything after the six built-in tracks)."""
+    return number > len(BUILDERS)
+
+
+def delete_track(number):
+    """Deletes a track the player made. The tracks after it move down a number so there are no gaps.
+    The built-in tracks can't be deleted. Returns True if it worked."""
+    if not is_custom(number) or not os.path.exists(picture_path(number)):
+        return False
+    os.remove(picture_path(number))
+    if os.path.exists(data_path(number)):
+        os.remove(data_path(number))
+    total = count_tracks_from(number + 1)
+    for old in range(number + 1, number + 1 + total):
+        os.replace(picture_path(old), picture_path(old - 1))
+        os.replace(data_path(old), data_path(old - 1))
+    return True
+
+
+def count_tracks_from(first):
+    """How many tracks there are starting at number 'first' (stops at the first gap)."""
+    count = 0
+    while os.path.exists(picture_path(first + count)):
+        count += 1
+    return count
+
+
+def blank_picture(size=SIZE):
+    """An empty arena: grass with a red wall around the edge."""
+    picture = pygame.Surface((size, size))
     picture.fill(RED)
-    pygame.draw.rect(picture, GREEN, (40, 40, SIZE - 80, SIZE - 80))
+    pygame.draw.rect(picture, GREEN, (BORDER, BORDER, size - 2 * BORDER, size - 2 * BORDER))
     return picture
 
 
-def new_track():
+def arena_name(size):
+    """For example 1500 -> 'Medium (1500 x 1500)'."""
+    for name, value in ARENA_SIZES:
+        if value == size:
+            return name + " (" + str(size) + " x " + str(size) + ")"
+    return str(size) + " x " + str(size)
+
+
+def resize_picture(picture, new_size):
+    """Makes the arena bigger or smaller. Everything inside the wall stays in the same place
+    (measured from the top left), and a new wall is drawn around the new edge."""
+    new_picture = blank_picture(new_size)
+    width = min(picture.get_width(), new_size) - 2 * BORDER
+    height = min(picture.get_height(), new_size) - 2 * BORDER
+    new_picture.blit(picture, (BORDER, BORDER), pygame.Rect(BORDER, BORDER, width, height))
+    return new_picture
+
+
+def new_track(size=SIZE):
     """Makes an empty track with a small patch of road to start on. Returns its number."""
     number = count_tracks() + 1
-    picture = blank_picture()
-    pygame.draw.circle(picture, GREY, (220, 480), 110)
-    save_built_track(number, FOLDER, (picture, 220, 512, -90, 700, 450))
+    picture = blank_picture(size)
+    start_y = size // 2 + 12
+    pygame.draw.circle(picture, GREY, (220, start_y - 32), 110)
+    save_built_track(number, FOLDER, (picture, 220, start_y, -90, size - 300, size // 2 - 50))
     return number
 
 
@@ -187,7 +241,27 @@ def build_track_5():
     return picture, 220, 400, -90, 780, 600
 
 
-BUILDERS = [build_track_1, build_track_2, build_track_3, build_track_4, build_track_5]
+def build_track_6():
+    """A loop around a lake. Watch out for the deep water!"""
+    picture = blank_picture()
+    pygame.draw.rect(picture, GREY, (120, 120, 760, 760), border_radius=230)
+    pygame.draw.rect(picture, GREEN, (260, 260, 480, 480), border_radius=110)
+    # the lake in the middle: shallow edge, deep centre
+    pygame.draw.circle(picture, LIGHT_WATER, (500, 500), 200)
+    pygame.draw.circle(picture, DEEP_WATER, (500, 500), 110)
+    # a shallow puddle right across the road on the right
+    pygame.draw.rect(picture, LIGHT_WATER, (740, 470, 140, 80))
+    # deep pools along the edge of the road (stay away from them!)
+    pygame.draw.rect(picture, DEEP_WATER, (440, 120, 120, 45))
+    pygame.draw.rect(picture, DEEP_WATER, (500, 740, 120, 45))
+    # deep water in the four corners, outside the road
+    for corner in [(85, 85), (915, 85), (85, 915), (915, 915)]:
+        pygame.draw.circle(picture, DEEP_WATER, corner, 45)
+    pygame.draw.rect(picture, YELLOW, (400, 760, 60, 100))
+    return picture, 190, 500, -90, 810, 500
+
+
+BUILDERS = [build_track_1, build_track_2, build_track_3, build_track_4, build_track_5, build_track_6]
 
 
 def make_default_tracks():
