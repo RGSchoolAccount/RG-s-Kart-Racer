@@ -1,4 +1,13 @@
+"""
+RG's Kart Racer!   Run this file to play.
+
+main.py         the game (menus, racing, split screen)
+track_maker.py  the track editor (open it from the main menu)
+tracks.py       loads / saves tracks and rebuilds the original ones
+track1.png ...  the tracks      default_tracks/  the original tracks (for the reset button)
+"""
 import math
+import random
 import pygame
 import tracks
 import track_maker
@@ -22,6 +31,7 @@ TOTAL_LAPS = 3
 
 NORMAL_MAX_SPEED = 8.0
 GRASS_MAX_SPEED = 3.0
+WATER_MAX_SPEED = 5.5         # shallow (light blue) water slows you down a little
 BOOST_SPEED = 11.5
 MAX_REVERSE_SPEED = -3.0
 MIN_DRIFT_SPEED = 1.5
@@ -39,6 +49,12 @@ AUTO_STEER = 0.062
 DRIFT_TURN = 0.045
 DRIFT_STEER = 0.025
 
+# Falling in deep (dark blue) water: the screen fizzles to black, then you reappear on the road
+FIZZLE_OUT_TIME = 0.7         # seconds to fizzle out
+FIZZLE_IN_TIME = 0.5          # seconds to fizzle back in
+FIZZLE_BLOCK = 16             # size of the little black squares
+FIZZLE_RANDOM = [random.random() for i in range(2500)]    # when each square turns black
+
 PLAYER_1_KEYS = {"up": pygame.K_UP, "down": pygame.K_DOWN, "left": pygame.K_LEFT,
                  "right": pygame.K_RIGHT, "drift": pygame.K_SPACE}
 PLAYER_2_KEYS = {"up": pygame.K_w, "down": pygame.K_s, "left": pygame.K_a,
@@ -48,7 +64,7 @@ MENU_ITEMS = ["PLAY", "PLAYERS", "DRIFT", "TRACK MAKER", "QUIT"]
 
 
 # ---------- game variables ----------
-state = "MENU"          # MENU, SELECT, COUNTDOWN, PLAYING, PAUSED, WIN
+state = "MENU"          # MENU, SELECT, SIZE, COUNTDOWN, PLAYING, PAUSED, WIN
 running = True
 menu_choice = 0
 players = 1
@@ -56,9 +72,12 @@ mode = "MANUAL"         # drifting: MANUAL or AUTOMATIC
 select_mode = "play"    # on the track screen we are either choosing a track to "play" or to "edit"
 track_number = 1
 preview = None
+preview_size = 1000       # how big the arena of the previewed track is
+size_choice = 0           # which arena size is highlighted when making a new track
 message = ""
 message_timer = 0.0
 confirm_reset = False
+confirm_delete = False
 
 track = None
 karts = []
@@ -106,6 +125,12 @@ def reset_kart(kart, x, y, angle):
     kart["was_on_finish"] = False
     kart["finished"] = False
     kart["finish_time"] = 0.0
+    kart["wall_timer"] = 0.0         # after hitting a wall, boost pads are ignored for a moment
+    kart["fizzle"] = "none"          # "none", "out" (going black) or "in" (coming back)
+    kart["fizzle_timer"] = 0.0
+    kart["safe_x"] = x               # the last safe bit of road we drove on
+    kart["safe_y"] = y
+    kart["safe_angle"] = angle
 
 
 def get_colour(x, y):
@@ -125,6 +150,59 @@ def touching_wall(x, y):
     return False
 
 
+def get_out_of_wall(kart):
+    """Safety net: if a kart ever ends up inside a wall, move it to the nearest free spot."""
+    if not touching_wall(kart["x"], kart["y"]):
+        return
+    for distance in range(2, 100, 2):
+        for i in range(16):
+            angle = i * math.pi / 8
+            x = kart["x"] + math.cos(angle) * distance
+            y = kart["y"] + math.sin(angle) * distance
+            if not touching_wall(x, y):
+                kart["x"] = x
+                kart["y"] = y
+                kart["speed"] = 0.0
+                return
+
+
+def nudge(kart, dx, dy):
+    """Moves a kart a little, but never into a wall (it slides along the wall if it can)."""
+    if not touching_wall(kart["x"] + dx, kart["y"] + dy):
+        kart["x"] += dx
+        kart["y"] += dy
+    elif not touching_wall(kart["x"] + dx, kart["y"]):
+        kart["x"] += dx
+    elif not touching_wall(kart["x"], kart["y"] + dy):
+        kart["y"] += dy
+
+
+def near_deep_water(x, y):
+    """True if there is deep water within 30 pixels (checks 8 points in a circle)."""
+    for i in range(8):
+        angle = i * math.pi / 4
+        if get_colour(x + math.cos(angle) * 30, y + math.sin(angle) * 30) == tracks.DEEP_WATER:
+            return True
+    return False
+
+
+def update_fizzle(kart, dt):
+    """Runs while the kart is sinking or reappearing. The kart can't be driven during this."""
+    kart["fizzle_timer"] += dt
+    if kart["fizzle"] == "out" and kart["fizzle_timer"] >= FIZZLE_OUT_TIME:
+        # Screen is black: put the kart back on the last safe bit of road
+        kart["x"] = kart["safe_x"]
+        kart["y"] = kart["safe_y"]
+        kart["angle"] = kart["safe_angle"]
+        kart["speed"] = 0.0
+        kart["boost_timer"] = 0.0
+        stop_drift(kart)
+        kart["fizzle"] = "in"
+        kart["fizzle_timer"] = 0.0
+    elif kart["fizzle"] == "in" and kart["fizzle_timer"] >= FIZZLE_IN_TIME:
+        kart["fizzle"] = "none"
+
+
 def stop_drift(kart):
     kart["drifting"] = False
     kart["drift_dir"] = 0
@@ -139,13 +217,35 @@ def update_kart(kart, keys, dt, timer):
     drift_key = keys[kart["keys"]["drift"]]
     old_x = kart["x"]
 
+    # Busy sinking or reappearing? Then we can't drive.
+    if kart["fizzle"] != "none":
+        update_fizzle(kart, dt)
+        return
+
+    # Never stay stuck inside a wall
+    get_out_of_wall(kart)
+    if kart["wall_timer"] > 0:
+        kart["wall_timer"] -= dt
+
     # What are we driving on?
     max_speed = NORMAL_MAX_SPEED
     colour = get_colour(kart["x"], kart["y"])
-    if colour == tracks.GREEN:
+    if colour == tracks.DEEP_WATER:
+        kart["fizzle"] = "out"          # splash! start the fizzle
+        kart["fizzle_timer"] = 0.0
+        return
+    elif colour == tracks.LIGHT_WATER:
+        max_speed = WATER_MAX_SPEED
+    elif colour == tracks.GREEN:
         max_speed = GRASS_MAX_SPEED
-    elif colour == tracks.YELLOW:
+    elif colour == tracks.YELLOW and kart["wall_timer"] <= 0:
         kart["boost_timer"] = BOOST_PAD_TIME
+
+    # Remember the last safe bit of road (not too close to deep water)
+    if colour in (tracks.GREY, tracks.YELLOW, tracks.WHITE) and not near_deep_water(kart["x"], kart["y"]):
+        kart["safe_x"] = kart["x"]
+        kart["safe_y"] = kart["y"]
+        kart["safe_angle"] = kart["angle"]
     if kart["boost_timer"] > 0:
         kart["boost_timer"] -= dt
         max_speed = BOOST_SPEED
@@ -208,6 +308,7 @@ def update_kart(kart, keys, dt, timer):
         kart["speed"] *= 0.9                      # scraping a wall
     if hit_x or hit_y:
         kart["boost_timer"] = 0.0
+        kart["wall_timer"] = 0.4          # a boost pad can't keep pushing us into the wall
         stop_drift(kart)
 
     # Checkpoint and laps. A lap only counts if you went through the checkpoint first.
@@ -256,6 +357,21 @@ def write(text, font, colour, x, y):
     screen.blit(words, rect)
 
 
+def draw_fizzle(view, amount):
+    """Covers the view in black squares. amount goes from 0 (nothing) to 1 (all black)."""
+    if amount <= 0:
+        return
+    if amount >= 1:
+        view.fill((0, 0, 0))
+        return
+    columns = view.get_width() // FIZZLE_BLOCK + 1
+    rows = view.get_height() // FIZZLE_BLOCK + 1
+    for row in range(rows):
+        for column in range(columns):
+            if FIZZLE_RANDOM[row * columns + column] < amount:
+                pygame.draw.rect(view, (0, 0, 0), (column * FIZZLE_BLOCK, row * FIZZLE_BLOCK, FIZZLE_BLOCK, FIZZLE_BLOCK))
+
+
 def draw_view(area, followed):
     """Draws what one player sees (a camera that follows their kart) inside the rectangle 'area'."""
     view = screen.subsurface(area)
@@ -280,6 +396,12 @@ def draw_view(area, followed):
         view.blit(hud_font.render(text, True, (0, 0, 0)), (22, 16 + i * 30))
         view.blit(hud_font.render(text, True, colour), (20, 14 + i * 30))
 
+    # If this player fell in deep water, fizzle the view to black (and back again)
+    if followed["fizzle"] == "out":
+        draw_fizzle(view, followed["fizzle_timer"] / FIZZLE_OUT_TIME)
+    elif followed["fizzle"] == "in":
+        draw_fizzle(view, 1 - followed["fizzle_timer"] / FIZZLE_IN_TIME)
+
 
 def controls_help():
     if players == 2:
@@ -298,16 +420,18 @@ def show_message(text, seconds=3.0):
 # ---------- changing screens ----------
 def load_preview():
     """Loads the small picture of the chosen track for the track screen."""
-    global preview
+    global preview, preview_size
     picture = tracks.load_track(track_number)["picture"]
+    preview_size = picture.get_width()
     preview = pygame.transform.smoothscale(picture, (320, 320))
 
 
 def open_track_screen(what_for):
-    global state, select_mode, confirm_reset, message_timer
+    global state, select_mode, confirm_reset, confirm_delete, message_timer
     state = "SELECT"
     select_mode = what_for
     confirm_reset = False
+    confirm_delete = False
     message_timer = 0
     load_preview()
 
@@ -368,10 +492,12 @@ def menu_keys(key):
 
 
 def select_keys(key):
-    global state, track_number, confirm_reset
+    global state, track_number, confirm_reset, confirm_delete, size_choice
     total = tracks.count_tracks()
     if key != pygame.K_r:
         confirm_reset = False
+    if key != pygame.K_d:
+        confirm_delete = False
 
     if key == pygame.K_ESCAPE:
         state = "MENU"
@@ -393,15 +519,46 @@ def select_keys(key):
         else:
             confirm_reset = True
             show_message("Press R again to reset Track " + str(track_number) + " (your edits will be lost).", 5)
+    elif key == pygame.K_d:
+        # Delete a track I made (press twice to be sure). The built-in tracks can't be deleted.
+        if not tracks.is_custom(track_number):
+            show_message("The 6 original tracks can't be deleted (press R to reset one instead).")
+        elif confirm_delete:
+            tracks.delete_track(track_number)
+            confirm_delete = False
+            track_number = min(track_number, tracks.count_tracks())      # don't point past the last track
+            load_preview()
+            show_message("Track deleted.")
+        else:
+            confirm_delete = True
+            show_message("Press D again to DELETE Track " + str(track_number) + " for good!", 5)
     elif key == pygame.K_n and select_mode == "edit":
-        track_number = tracks.new_track()
-        load_preview()
-        show_message("New blank track created!")
+        state = "SIZE"            # first choose how big the arena is
+        size_choice = 0
     elif key == pygame.K_RETURN or key == pygame.K_SPACE:
         if select_mode == "play":
             start_race()
         else:
             open_track_maker()
+
+
+def size_keys(key):
+    """The screen where I choose Small, Medium or Large for a new track."""
+    global state, size_choice, track_number
+    sizes = tracks.ARENA_SIZES
+    if key == pygame.K_LEFT:
+        size_choice = (size_choice - 1) % len(sizes)
+    elif key == pygame.K_RIGHT:
+        size_choice = (size_choice + 1) % len(sizes)
+    elif pygame.K_1 <= key <= pygame.K_3:
+        size_choice = key - pygame.K_1
+    elif key == pygame.K_ESCAPE:
+        state = "SELECT"
+    elif key == pygame.K_RETURN or key == pygame.K_SPACE:
+        track_number = tracks.new_track(sizes[size_choice][1])
+        state = "SELECT"
+        load_preview()
+        show_message("New " + sizes[size_choice][0].lower() + " track created!")
 
 
 def race_keys(key):
@@ -452,10 +609,8 @@ def update_race(dt):
                 if distance == 0:
                     dx, distance = 1, 1
                 push = (26 - distance) / 2
-                a["x"] -= dx / distance * push
-                a["y"] -= dy / distance * push
-                b["x"] += dx / distance * push
-                b["y"] += dy / distance * push
+                nudge(a, -dx / distance * push, -dy / distance * push)
+                nudge(b, dx / distance * push, dy / distance * push)
 
         for kart in karts:
             if kart["finished"]:
@@ -509,14 +664,40 @@ def draw_select():
 
     write("Track " + str(track_number) + " of " + str(tracks.count_tracks()) + " - " + tracks.track_name(track_number),
           menu_font, (255, 255, 255), WIDTH // 2, 460)
-    write("Players: " + str(players) + "   |   Drift: " + mode, small_font, (0, 220, 255), WIDTH // 2, 490)
-    if select_mode == "play":
-        help_text = "LEFT / RIGHT browse  |  ENTER race  |  R reset to original  |  ESC back"
+    write("Players: " + str(players) + "   |   Drift: " + mode + "   |   Arena: " + tracks.arena_name(preview_size),
+          small_font, (0, 220, 255), WIDTH // 2, 490)
+    if tracks.is_custom(track_number):
+        extra = "D delete this track"          # a track I made: it can be deleted but has no original
     else:
-        help_text = "LEFT / RIGHT browse  |  ENTER edit  |  N new track  |  R reset to original  |  ESC back"
+        extra = "R reset to original"
+    if select_mode == "play":
+        help_text = "LEFT / RIGHT browse  |  ENTER race  |  " + extra + "  |  ESC back"
+    else:
+        help_text = "LEFT / RIGHT browse  |  ENTER edit  |  N new track  |  " + extra + "  |  ESC back"
     write(help_text, small_font, (150, 150, 165), WIDTH // 2, 540)
     if message_timer > 0:
         write(message, small_font, (255, 190, 60), WIDTH // 2, 570)
+
+
+def draw_size_screen():
+    screen.fill((30, 30, 40))
+    write("CHOOSE THE ARENA SIZE", title_font, (255, 215, 0), WIDTH // 2, 60)
+    descriptions = ["Quick, tight tracks", "Room for long tracks", "Huge - plenty of space"]
+    for i, (name, size) in enumerate(tracks.ARENA_SIZES):
+        card = pygame.Rect(60 + i * 240, 130, 220, 330)
+        selected = i == size_choice
+        pygame.draw.rect(screen, (55, 55, 80) if selected else (40, 40, 52), card, border_radius=12)
+        pygame.draw.rect(screen, (255, 215, 0) if selected else (80, 80, 100), card, 3 if selected else 1, border_radius=12)
+        # a square showing how big this arena is compared to the others
+        side = int(160 * size / 2000)
+        square = pygame.Rect(0, 0, side, side)
+        square.center = (card.centerx, card.y + 110)
+        pygame.draw.rect(screen, tracks.GREEN, square)
+        pygame.draw.rect(screen, tracks.RED, square, 4)
+        write(str(i + 1) + "  " + name, menu_font, (255, 215, 0) if selected else (220, 220, 220), card.centerx, card.y + 230)
+        write(str(size) + " x " + str(size), small_font, (0, 220, 255), card.centerx, card.y + 265)
+        write(descriptions[i], small_font, (150, 150, 165), card.centerx, card.y + 295)
+    write("LEFT / RIGHT or 1-3 choose  |  ENTER create track  |  ESC cancel", small_font, (150, 150, 165), WIDTH // 2, 540)
 
 
 def draw_race():
@@ -569,6 +750,8 @@ if __name__ == "__main__":
                     menu_keys(event.key)
                 elif state == "SELECT":
                     select_keys(event.key)
+                elif state == "SIZE":
+                    size_keys(event.key)
                 else:
                     race_keys(event.key)
 
@@ -578,6 +761,8 @@ if __name__ == "__main__":
             draw_menu()
         elif state == "SELECT":
             draw_select()
+        elif state == "SIZE":
+            draw_size_screen()
         else:
             draw_race()
         pygame.display.flip()
