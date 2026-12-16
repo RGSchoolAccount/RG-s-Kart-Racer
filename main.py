@@ -1,11 +1,3 @@
-"""
-RG's Kart Racer!   Run this file to play.
-
-main.py         the game (menus, racing, split screen)
-track_maker.py  the track editor (open it from the main menu)
-tracks.py       loads / saves tracks and rebuilds the original ones
-track1.png ...  the tracks      default_tracks/  the original tracks (for the reset button)
-"""
 import math
 import random
 import pygame
@@ -49,6 +41,13 @@ AUTO_STEER = 0.062
 DRIFT_TURN = 0.045
 DRIFT_STEER = 0.025
 
+# Power-ups and mystery boxes
+ITEMS = ["MUSHROOM", "BANANA", "GREEN SHELL", "RED SHELL"]
+BOX_RESPAWN_TIME = 5.0
+MUSHROOM_BOOST_TIME = 1.1
+SPIN_OUT_TIME = 0.85
+SHELL_SPEED = 13.5
+
 # Falling in deep (dark blue) water: the screen fizzles to black, then you reappear on the road
 FIZZLE_OUT_TIME = 0.7         # seconds to fizzle out
 FIZZLE_IN_TIME = 0.5          # seconds to fizzle back in
@@ -56,9 +55,9 @@ FIZZLE_BLOCK = 16             # size of the little black squares
 FIZZLE_RANDOM = [random.random() for i in range(2500)]    # when each square turns black
 
 PLAYER_1_KEYS = {"up": pygame.K_UP, "down": pygame.K_DOWN, "left": pygame.K_LEFT,
-                 "right": pygame.K_RIGHT, "drift": pygame.K_SPACE}
+                 "right": pygame.K_RIGHT, "drift": pygame.K_SPACE, "item": pygame.K_RETURN}
 PLAYER_2_KEYS = {"up": pygame.K_w, "down": pygame.K_s, "left": pygame.K_a,
-                 "right": pygame.K_d, "drift": pygame.K_LSHIFT}
+                 "right": pygame.K_d, "drift": pygame.K_LSHIFT, "item": pygame.K_e}
 
 MENU_ITEMS = ["PLAY", "PLAYERS", "DRIFT", "TRACK MAKER", "QUIT"]
 
@@ -81,6 +80,9 @@ confirm_delete = False
 
 track = None
 karts = []
+item_boxes = []
+bananas = []
+shells = []
 timer = 0.0
 countdown = 0.0
 go_timer = 0.0
@@ -131,6 +133,9 @@ def reset_kart(kart, x, y, angle):
     kart["safe_x"] = x               # the last safe bit of road we drove on
     kart["safe_y"] = y
     kart["safe_angle"] = angle
+    kart["item"] = None
+    kart["item_prev"] = False
+    kart["spin_timer"] = 0.0
 
 
 def get_colour(x, y):
@@ -209,18 +214,72 @@ def stop_drift(kart):
     kart["drift_charge"] = 0.0
 
 
+def spin_out_kart(kart):
+    if kart["spin_timer"] <= 0:
+        kart["spin_timer"] = SPIN_OUT_TIME
+        kart["boost_timer"] = 0.0
+        stop_drift(kart)
+
+
+def use_item(kart):
+    item = kart["item"]
+    if item is None:
+        return
+    kart["item"] = None
+    if item == "MUSHROOM":
+        kart["boost_timer"] = max(kart["boost_timer"], MUSHROOM_BOOST_TIME)
+    elif item == "BANANA":
+        bx = kart["x"] - math.cos(kart["angle"]) * 34
+        by = kart["y"] - math.sin(kart["angle"]) * 34
+        if get_colour(bx, by) == tracks.RED:
+            bx, by = kart["x"], kart["y"]
+        bananas.append({"x": bx, "y": by, "owner": kart, "grace": 0.35})
+    elif item == "GREEN SHELL":
+        sx = kart["x"] + math.cos(kart["angle"]) * 32
+        sy = kart["y"] + math.sin(kart["angle"]) * 32
+        shells.append({"type": "GREEN", "x": sx, "y": sy, "angle": kart["angle"],
+                       "bounces": 4, "owner": kart, "grace": 0.25})
+    elif item == "RED SHELL":
+        sx = kart["x"] + math.cos(kart["angle"]) * 32
+        sy = kart["y"] + math.sin(kart["angle"]) * 32
+        target = None
+        for other in karts:
+            if other is not kart:
+                target = other
+        shells.append({"type": "RED", "x": sx, "y": sy, "angle": kart["angle"],
+                       "target": target, "owner": kart, "grace": 0.25, "life": 6.0})
+
+
 def update_kart(kart, keys, dt, timer):
     up = keys[kart["keys"]["up"]]
     down = keys[kart["keys"]["down"]]
     left = keys[kart["keys"]["left"]]
     right = keys[kart["keys"]["right"]]
     drift_key = keys[kart["keys"]["drift"]]
-    old_x = kart["x"]
+    item_key = keys[kart["keys"]["item"]] or (kart is karts[0] and keys[pygame.K_RSHIFT])
+    item_pressed = item_key and not kart["item_prev"]
+    kart["item_prev"] = item_key
 
     # Busy sinking or reappearing? Then we can't drive.
     if kart["fizzle"] != "none":
         update_fizzle(kart, dt)
         return
+
+    # Spinning out from a banana or shell
+    if kart["spin_timer"] > 0:
+        kart["spin_timer"] -= dt
+        kart["angle"] += 15 * dt
+        kart["speed"] *= 0.92
+        new_x = kart["x"] + math.cos(kart["angle"]) * kart["speed"]
+        new_y = kart["y"] + math.sin(kart["angle"]) * kart["speed"]
+        if not touching_wall(new_x, kart["y"]):
+            kart["x"] = new_x
+        if not touching_wall(kart["x"], new_y):
+            kart["y"] = new_y
+        return
+
+    if item_pressed and kart["item"] is not None:
+        use_item(kart)
 
     # Never stay stuck inside a wall
     get_out_of_wall(kart)
@@ -246,6 +305,7 @@ def update_kart(kart, keys, dt, timer):
         kart["safe_x"] = kart["x"]
         kart["safe_y"] = kart["y"]
         kart["safe_angle"] = kart["angle"]
+
     if kart["boost_timer"] > 0:
         kart["boost_timer"] -= dt
         max_speed = BOOST_SPEED
@@ -274,6 +334,7 @@ def update_kart(kart, keys, dt, timer):
         if drift_key and not kart["drifting"] and kart["speed"] > MIN_DRIFT_SPEED and turn != 0:
             kart["drifting"] = True
             kart["drift_dir"] = turn
+
         if kart["drifting"] and not drift_key:
             # Let go of the drift button: get a mini-turbo if we drifted for long enough
             if kart["drift_charge"] >= BIG_DRIFT_CHARGE:
@@ -302,10 +363,12 @@ def update_kart(kart, keys, dt, timer):
     hit_y = touching_wall(kart["x"], new_y)
     if not hit_y:
         kart["y"] = new_y
+
     if hit_x and hit_y:
         kart["speed"] = -kart["speed"] * 0.5      # head-on crash: bounce back
     elif hit_x or hit_y:
         kart["speed"] *= 0.9                      # scraping a wall
+
     if hit_x or hit_y:
         kart["boost_timer"] = 0.0
         kart["wall_timer"] = 0.4          # a boost pad can't keep pushing us into the wall
@@ -314,6 +377,7 @@ def update_kart(kart, keys, dt, timer):
     # Checkpoint and laps. A lap only counts if you went through the checkpoint first.
     if track["checkpoint"].collidepoint(kart["x"], kart["y"]):
         kart["passed_checkpoint"] = True
+
     on_finish = track["finish"].collidepoint(kart["x"], kart["y"])
     if on_finish and not kart["was_on_finish"] and kart["passed_checkpoint"] and kart["speed"] > 0:
         kart["passed_checkpoint"] = False
@@ -323,6 +387,94 @@ def update_kart(kart, keys, dt, timer):
             kart["finished"] = True
             kart["finish_time"] = timer
     kart["was_on_finish"] = on_finish
+
+
+def update_items(dt):
+    # Mystery boxes
+    for box in item_boxes:
+        if box["timer"] > 0:
+            box["timer"] -= dt
+        else:
+            for kart in karts:
+                if kart["fizzle"] == "none" and math.hypot(kart["x"] - box["x"], kart["y"] - box["y"]) < 28:
+                    box["timer"] = BOX_RESPAWN_TIME
+                    if kart["item"] is None:
+                        kart["item"] = random.choice(ITEMS)
+                    break
+
+    # Bananas on the track
+    for banana in list(bananas):
+        if banana["grace"] > 0:
+            banana["grace"] -= dt
+        for kart in karts:
+            if kart["fizzle"] != "none":
+                continue
+            if kart is banana["owner"] and banana["grace"] > 0:
+                continue
+            if math.hypot(kart["x"] - banana["x"], kart["y"] - banana["y"]) < 24:
+                spin_out_kart(kart)
+                bananas.remove(banana)
+                break
+
+    # Green and Red Shells
+    for shell in list(shells):
+        if shell["grace"] > 0:
+            shell["grace"] -= dt
+        if shell["type"] == "RED":
+            shell["life"] -= dt
+            if shell["life"] <= 0:
+                shells.remove(shell)
+                continue
+            target = shell["target"]
+            if target is not None and target["fizzle"] == "none":
+                desired = math.atan2(target["y"] - shell["y"], target["x"] - shell["x"])
+                diff = (desired - shell["angle"] + math.pi) % (2 * math.pi) - math.pi
+                turn_step = 4.2 * dt
+                shell["angle"] += max(-turn_step, min(turn_step, diff))
+
+        vx = math.cos(shell["angle"]) * SHELL_SPEED
+        vy = math.sin(shell["angle"]) * SHELL_SPEED
+        hit_x = get_colour(shell["x"] + vx, shell["y"]) == tracks.RED
+        hit_y = get_colour(shell["x"], shell["y"] + vy) == tracks.RED
+
+        if hit_x or hit_y:
+            if shell["type"] == "RED":
+                shells.remove(shell)
+                continue
+            if hit_x:
+                vx = -vx
+            if hit_y:
+                vy = -vy
+            shell["angle"] = math.atan2(vy, vx)
+            shell["bounces"] -= 1
+            if shell["bounces"] < 0:
+                shells.remove(shell)
+                continue
+
+        shell["x"] += vx
+        shell["y"] += vy
+
+        # Shell hits a kart
+        hit_kart = False
+        for kart in karts:
+            if kart["fizzle"] != "none":
+                continue
+            if kart is shell["owner"] and shell["grace"] > 0:
+                continue
+            if math.hypot(kart["x"] - shell["x"], kart["y"] - shell["y"]) < 26:
+                spin_out_kart(kart)
+                shells.remove(shell)
+                hit_kart = True
+                break
+        if hit_kart:
+            continue
+
+        # Shell destroys a banana on impact
+        for banana in list(bananas):
+            if math.hypot(banana["x"] - shell["x"], banana["y"] - shell["y"]) < 18:
+                bananas.remove(banana)
+                shells.remove(shell)
+                break
 
 
 def draw_kart(surface, kart, camera_x, camera_y):
@@ -335,19 +487,69 @@ def draw_kart(surface, kart, camera_x, camera_y):
 
     if kart["boost_timer"] > 0:
         pygame.draw.circle(surface, (255, 140, 0), (behind_x, behind_y), 9)       # boost flame
+
     if kart["drifting"]:
         if kart["drift_charge"] >= BIG_DRIFT_CHARGE:
             pygame.draw.circle(surface, (255, 140, 0), (behind_x, behind_y), 9)   # orange = big turbo ready
         elif kart["drift_charge"] >= SMALL_DRIFT_CHARGE:
             pygame.draw.circle(surface, (0, 200, 255), (behind_x, behind_y), 7)   # blue = small turbo ready
-        else:
-            pygame.draw.circle(surface, (255, 255, 255), (behind_x, behind_y), 5)
+    else:
+        pygame.draw.circle(surface, (255, 255, 255), (behind_x, behind_y), 5)
 
     picture = pygame.transform.rotate(kart["picture"], -math.degrees(angle))
     surface.blit(picture, picture.get_rect(center=(int(x), int(y))))
 
 
+def draw_item_icon(surface, item, cx, cy):
+    """Draws the held item icon inside the HUD box."""
+    if item == "MUSHROOM":
+        pygame.draw.rect(surface, (245, 235, 210), (cx - 6, cy + 2, 12, 12), border_radius=3)
+        pygame.draw.ellipse(surface, (230, 35, 35), (cx - 15, cy - 13, 30, 18))
+        pygame.draw.circle(surface, (255, 255, 255), (cx - 6, cy - 5), 3)
+        pygame.draw.circle(surface, (255, 255, 255), (cx + 6, cy - 5), 3)
+    elif item == "BANANA":
+        pygame.draw.arc(surface, (255, 230, 20), (cx - 12, cy - 12, 24, 24), 0.3, 2.8, 6)
+        pygame.draw.circle(surface, (110, 70, 20), (cx - 10, cy - 4), 2)
+    elif item == "GREEN SHELL":
+        pygame.draw.circle(surface, (30, 200, 60), (cx, cy), 12)
+        pygame.draw.circle(surface, (255, 255, 255), (cx, cy), 12, 2)
+        pygame.draw.circle(surface, (15, 120, 35), (cx, cy), 6)
+    elif item == "RED SHELL":
+        pygame.draw.circle(surface, (235, 45, 45), (cx, cy), 12)
+        pygame.draw.circle(surface, (255, 255, 255), (cx, cy), 12, 2)
+        pygame.draw.circle(surface, (140, 20, 20), (cx, cy), 6)
+
+
+def draw_world_items(view, camera_x, camera_y):
+    """Draws mystery boxes, bananas, and shells on the track."""
+    pulse = int(math.sin(timer * 6) * 2)
+    for box in item_boxes:
+        if box["timer"] <= 0:
+            sx = int(box["x"] - camera_x)
+            sy = int(box["y"] - camera_y)
+            size = 26 + pulse
+            rect = pygame.Rect(sx - size // 2, sy - size // 2, size, size)
+            pygame.draw.rect(view, (255, 130, 220), rect, border_radius=6)
+            pygame.draw.rect(view, (255, 215, 0), rect, 2, border_radius=6)
+            q = small_font.render("?", True, (255, 255, 255))
+            view.blit(q, q.get_rect(center=(sx, sy)))
+
+    for banana in bananas:
+        sx = int(banana["x"] - camera_x)
+        sy = int(banana["y"] - camera_y)
+        pygame.draw.circle(view, (255, 230, 20), (sx, sy), 9)
+        pygame.draw.circle(view, (120, 90, 10), (sx, sy), 9, 2)
+
+    for shell in shells:
+        sx = int(shell["x"] - camera_x)
+        sy = int(shell["y"] - camera_y)
+        col = (30, 210, 60) if shell["type"] == "GREEN" else (235, 45, 45)
+        pygame.draw.circle(view, col, (sx, sy), 10)
+        pygame.draw.circle(view, (255, 255, 255), (sx, sy), 10, 2)
+
+
 # ---------- drawing helpers ----------
+
 def write(text, font, colour, x, y):
     """Writes text centred on (x, y) with a dark shadow."""
     shadow = font.render(text, True, (0, 0, 0))
@@ -364,12 +566,15 @@ def draw_fizzle(view, amount):
     if amount >= 1:
         view.fill((0, 0, 0))
         return
+
     columns = view.get_width() // FIZZLE_BLOCK + 1
     rows = view.get_height() // FIZZLE_BLOCK + 1
     for row in range(rows):
         for column in range(columns):
             if FIZZLE_RANDOM[row * columns + column] < amount:
-                pygame.draw.rect(view, (0, 0, 0), (column * FIZZLE_BLOCK, row * FIZZLE_BLOCK, FIZZLE_BLOCK, FIZZLE_BLOCK))
+                pygame.draw.rect(view, (0, 0, 0),
+                                 (column * FIZZLE_BLOCK, row * FIZZLE_BLOCK,
+                                  FIZZLE_BLOCK, FIZZLE_BLOCK))
 
 
 def draw_view(area, followed):
@@ -379,6 +584,8 @@ def draw_view(area, followed):
     camera_x = int(followed["x"] - area.width / 2)
     camera_y = int(followed["y"] - area.height / 2)
     view.blit(track["picture"], (-camera_x, -camera_y))
+    draw_world_items(view, camera_x, camera_y)
+
     for kart in karts:
         if kart is not followed:
             draw_kart(view, kart, camera_x, camera_y)
@@ -392,9 +599,17 @@ def draw_view(area, followed):
         texts.append(("Drift: " + mode, (0, 220, 255)))
     else:
         texts.append((followed["name"], followed["colour"]))
+
     for i, (text, colour) in enumerate(texts):
         view.blit(hud_font.render(text, True, (0, 0, 0)), (22, 16 + i * 30))
         view.blit(hud_font.render(text, True, colour), (20, 14 + i * 30))
+
+    # Item slot box in top-right of the player's view
+    slot = pygame.Rect(area.width - 74, 14, 56, 56)
+    pygame.draw.rect(view, (30, 30, 40), slot, border_radius=10)
+    pygame.draw.rect(view, (255, 215, 0), slot, 2, border_radius=10)
+    if followed["item"] is not None:
+        draw_item_icon(view, followed["item"], slot.centerx, slot.centery)
 
     # If this player fell in deep water, fizzle the view to black (and back again)
     if followed["fizzle"] == "out":
@@ -405,10 +620,11 @@ def draw_view(area, followed):
 
 def controls_help():
     if players == 2:
-        return ["P1: Arrow keys + SPACE (drift)", "P2: W A S D + LEFT SHIFT (drift)"]
+        return ["P1: Arrows + SPACE (drift) + ENTER (item)",
+                "P2: W A S D + LEFT SHIFT (drift) + E (item)"]
     if mode == "MANUAL":
-        return ["Arrows to Drive  |  Hold SPACE to Drift & Mini-Turbo"]
-    return ["Arrows to Drive  |  Tight Handling (No Drift Needed)"]
+        return ["Arrows Drive  |  Hold SPACE Drift  |  ENTER Use Item"]
+    return ["Arrows Drive  |  ENTER Use Item  |  Tight Handling"]
 
 
 def show_message(text, seconds=3.0):
@@ -418,6 +634,7 @@ def show_message(text, seconds=3.0):
 
 
 # ---------- changing screens ----------
+
 def load_preview():
     """Loads the small picture of the chosen track for the track screen."""
     global preview, preview_size
@@ -437,21 +654,27 @@ def open_track_screen(what_for):
 
 
 def start_race():
-    global state, track, karts, timer, countdown, winner
+    global state, track, karts, item_boxes, bananas, shells, timer, countdown, winner
     track = tracks.load_track(track_number)
+    item_boxes = [{"x": pos[0], "y": pos[1], "timer": 0.0} for pos in track.get("item_boxes", [])]
+    bananas = []
+    shells = []
     angle = track["angle"]
     # (side_x, side_y) points sideways from the way the karts face
     side_x = -math.sin(angle)
     side_y = math.cos(angle)
+
     if players == 1:
         karts = [make_kart("PLAYER 1", (0, 110, 255), PLAYER_1_KEYS)]
         reset_kart(karts[0], track["start_x"], track["start_y"], angle)
     else:
         karts = [make_kart("PLAYER 1", (0, 110, 255), PLAYER_1_KEYS),
                  make_kart("PLAYER 2", (255, 70, 170), PLAYER_2_KEYS)]
-        reset_kart(karts[0], track["start_x"] - side_x * 18, track["start_y"] - side_y * 18, angle)
+        reset_kart(karts[0], track["start_x"] - side_x * 18,
+                   track["start_y"] - side_y * 18, angle)
         reset_kart(karts[1], track["start_x"] + side_x * 18 - math.cos(angle) * 14,
                    track["start_y"] + side_y * 18 - math.sin(angle) * 14, angle)
+
     timer = 0.0
     countdown = 3.0
     winner = None
@@ -466,34 +689,42 @@ def open_track_maker():
 
 
 # ---------- keyboard for each screen ----------
+
 def menu_keys(key):
     global menu_choice, players, mode, running
     item = MENU_ITEMS[menu_choice]
+
     if key == pygame.K_UP:
         menu_choice = (menu_choice - 1) % len(MENU_ITEMS)
     elif key == pygame.K_DOWN:
         menu_choice = (menu_choice + 1) % len(MENU_ITEMS)
     elif key == pygame.K_TAB:
         mode = "AUTOMATIC" if mode == "MANUAL" else "MANUAL"
-    elif key in (pygame.K_LEFT, pygame.K_RIGHT, pygame.K_RETURN, pygame.K_SPACE):
+    elif key in (pygame.K_LEFT, pygame.K_RIGHT):
         if item == "PLAYERS":
             players = 3 - players                 # swaps between 1 and 2
         elif item == "DRIFT":
             mode = "AUTOMATIC" if mode == "MANUAL" else "MANUAL"
-        elif key == pygame.K_RETURN or key == pygame.K_SPACE:
-            if item == "PLAY":
-                open_track_screen("play")
-            elif item == "TRACK MAKER":
-                open_track_screen("edit")
-            elif item == "QUIT":
-                running = False
+    elif key in (pygame.K_RETURN, pygame.K_SPACE):
+        if item == "PLAY":
+            open_track_screen("play")
+        elif item == "PLAYERS":
+            players = 3 - players
+        elif item == "DRIFT":
+            mode = "AUTOMATIC" if mode == "MANUAL" else "MANUAL"
+        elif item == "TRACK MAKER":
+            open_track_screen("edit")
+        elif item == "QUIT":
+            running = False
     elif key == pygame.K_ESCAPE:
         running = False
+
 
 
 def select_keys(key):
     global state, track_number, confirm_reset, confirm_delete, size_choice
     total = tracks.count_tracks()
+
     if key != pygame.K_r:
         confirm_reset = False
     if key != pygame.K_d:
@@ -546,6 +777,7 @@ def size_keys(key):
     """The screen where I choose Small, Medium or Large for a new track."""
     global state, size_choice, track_number
     sizes = tracks.ARENA_SIZES
+
     if key == pygame.K_LEFT:
         size_choice = (size_choice - 1) % len(sizes)
     elif key == pygame.K_RIGHT:
@@ -563,6 +795,7 @@ def size_keys(key):
 
 def race_keys(key):
     global state, paused_from
+
     if state == "PAUSED":
         if key == pygame.K_p or key == pygame.K_ESCAPE:
             state = paused_from
@@ -585,19 +818,21 @@ def race_keys(key):
 
 
 # ---------- updating ----------
+
 def update_race(dt):
     global state, timer, countdown, go_timer, winner
+
     if state == "COUNTDOWN":
         countdown -= dt
         if countdown <= 0:
             state = "PLAYING"
             go_timer = 0.8
-
     elif state == "PLAYING":
         timer += dt
         keys = pygame.key.get_pressed()
         for kart in karts:
             update_kart(kart, keys, dt, timer)
+        update_items(dt)
 
         # Two karts can't drive through each other
         if len(karts) == 2:
@@ -620,9 +855,11 @@ def update_race(dt):
 
 
 # ---------- drawing each screen ----------
+
 def draw_menu():
     screen.fill((30, 30, 40))
     write("RG's KART RACER", title_font, (255, 215, 0), WIDTH // 2, 80)
+
     for colour, x in [((0, 110, 255), 100), ((255, 70, 170), WIDTH - 100)]:
         big_kart = pygame.transform.rotozoom(make_kart_picture(colour), 0, 2.4)
         screen.blit(big_kart, big_kart.get_rect(center=(x, 80)))
@@ -634,19 +871,21 @@ def draw_menu():
         "TRACK MAKER": "TRACK MAKER",
         "QUIT": "QUIT",
     }
+
     for i, item in enumerate(MENU_ITEMS):
         y = 190 + i * 52
         colour = (220, 220, 220)
         if i == menu_choice:
             colour = (255, 215, 0)
-            box = pygame.Rect(140, y - 21, 520, 42)
-            pygame.draw.rect(screen, (55, 55, 80), box, border_radius=10)
-            pygame.draw.rect(screen, (255, 215, 0), box, 2, border_radius=10)
+        box = pygame.Rect(140, y - 21, 520, 42)
+        pygame.draw.rect(screen, (55, 55, 80), box, border_radius=10)
+        pygame.draw.rect(screen, (255, 215, 0), box, 2, border_radius=10)
         write(labels[item], menu_font, colour, WIDTH // 2, y)
 
     for i, line in enumerate(controls_help()):
         write(line, small_font, (0, 220, 255), WIDTH // 2, 475 + i * 24)
-    write("UP / DOWN choose  |  LEFT / RIGHT or TAB change  |  ENTER select", small_font, (150, 150, 165), WIDTH // 2, 560)
+    write("UP / DOWN choose  |  LEFT / RIGHT or TAB change  |  ENTER select",
+          small_font, (150, 150, 165), WIDTH // 2, 560)
 
 
 def draw_select():
@@ -661,20 +900,22 @@ def draw_select():
     screen.blit(preview, (frame.x + 6, frame.y + 6))
     pygame.draw.polygon(screen, (255, 215, 0), [(190, 266), (230, 240), (230, 292)])      # left arrow
     pygame.draw.polygon(screen, (255, 215, 0), [(610, 266), (570, 240), (570, 292)])      # right arrow
-
     write("Track " + str(track_number) + " of " + str(tracks.count_tracks()) + " - " + tracks.track_name(track_number),
           menu_font, (255, 255, 255), WIDTH // 2, 460)
     write("Players: " + str(players) + "   |   Drift: " + mode + "   |   Arena: " + tracks.arena_name(preview_size),
           small_font, (0, 220, 255), WIDTH // 2, 490)
+
     if tracks.is_custom(track_number):
         extra = "D delete this track"          # a track I made: it can be deleted but has no original
     else:
         extra = "R reset to original"
+
     if select_mode == "play":
         help_text = "LEFT / RIGHT browse  |  ENTER race  |  " + extra + "  |  ESC back"
     else:
         help_text = "LEFT / RIGHT browse  |  ENTER edit  |  N new track  |  " + extra + "  |  ESC back"
     write(help_text, small_font, (150, 150, 165), WIDTH // 2, 540)
+
     if message_timer > 0:
         write(message, small_font, (255, 190, 60), WIDTH // 2, 570)
 
@@ -683,21 +924,28 @@ def draw_size_screen():
     screen.fill((30, 30, 40))
     write("CHOOSE THE ARENA SIZE", title_font, (255, 215, 0), WIDTH // 2, 60)
     descriptions = ["Quick, tight tracks", "Room for long tracks", "Huge - plenty of space"]
+
     for i, (name, size) in enumerate(tracks.ARENA_SIZES):
         card = pygame.Rect(60 + i * 240, 130, 220, 330)
         selected = i == size_choice
         pygame.draw.rect(screen, (55, 55, 80) if selected else (40, 40, 52), card, border_radius=12)
-        pygame.draw.rect(screen, (255, 215, 0) if selected else (80, 80, 100), card, 3 if selected else 1, border_radius=12)
+        pygame.draw.rect(screen, (255, 215, 0) if selected else (80, 80, 100), card,
+                         3 if selected else 1, border_radius=12)
+
         # a square showing how big this arena is compared to the others
         side = int(160 * size / 2000)
         square = pygame.Rect(0, 0, side, side)
         square.center = (card.centerx, card.y + 110)
         pygame.draw.rect(screen, tracks.GREEN, square)
         pygame.draw.rect(screen, tracks.RED, square, 4)
-        write(str(i + 1) + "  " + name, menu_font, (255, 215, 0) if selected else (220, 220, 220), card.centerx, card.y + 230)
+
+        write(str(i + 1) + "  " + name, menu_font,
+              (255, 215, 0) if selected else (220, 220, 220), card.centerx, card.y + 230)
         write(str(size) + " x " + str(size), small_font, (0, 220, 255), card.centerx, card.y + 265)
         write(descriptions[i], small_font, (150, 150, 165), card.centerx, card.y + 295)
-    write("LEFT / RIGHT or 1-3 choose  |  ENTER create track  |  ESC cancel", small_font, (150, 150, 165), WIDTH // 2, 540)
+
+    write("LEFT / RIGHT or 1-3 choose  |  ENTER create track  |  ESC cancel",
+          small_font, (150, 150, 165), WIDTH // 2, 540)
 
 
 def draw_race():
@@ -719,24 +967,29 @@ def draw_race():
         overlay = pygame.Surface((WIDTH, HEIGHT))
         overlay.set_alpha(170)
         screen.blit(overlay, (0, 0))
-    if state == "PAUSED":
-        write("GAME PAUSED", title_font, (255, 255, 255), WIDTH // 2, 230)
-        write("P - Resume   |   R - Restart", menu_font, (220, 220, 220), WIDTH // 2, 300)
-        write("C - Change Track   |   M - Main Menu", menu_font, (220, 220, 220), WIDTH // 2, 335)
-    elif state == "WIN":
-        if players == 1:
-            write("RACE COMPLETE!", title_font, (255, 215, 0), WIDTH // 2, 200)
-        else:
-            write(winner["name"] + " WINS!", title_font, winner["colour"], WIDTH // 2, 200)
-        write("Final Time: " + str(round(winner["finish_time"], 2)) + " seconds", menu_font, (255, 255, 255), WIDTH // 2, 270)
-        write("ENTER - Race Again   |   C - Change Track", menu_font, (220, 220, 220), WIDTH // 2, 340)
-        write("M - Main Menu", menu_font, (220, 220, 220), WIDTH // 2, 375)
+
+        if state == "PAUSED":
+            write("GAME PAUSED", title_font, (255, 255, 255), WIDTH // 2, 230)
+            write("P - Resume   |   R - Restart", menu_font, (220, 220, 220), WIDTH // 2, 300)
+            write("C - Change Track   |   M - Main Menu", menu_font, (220, 220, 220), WIDTH // 2, 335)
+        elif state == "WIN":
+            if players == 1:
+                write("RACE COMPLETE!", title_font, (255, 215, 0), WIDTH // 2, 200)
+            else:
+                write(winner["name"] + " WINS!", title_font, winner["colour"], WIDTH // 2, 200)
+            write("Final Time: " + str(round(winner["finish_time"], 2)) + " seconds",
+                  menu_font, (255, 255, 255), WIDTH // 2, 270)
+            write("ENTER - Race Again   |   C - Change Track", menu_font,
+                  (220, 220, 220), WIDTH // 2, 340)
+            write("M - Main Menu", menu_font, (220, 220, 220), WIDTH // 2, 375)
 
 
 # ---------- main loop ----------
+
 if __name__ == "__main__":
     while running:
         dt = min(clock.tick(60) / 1000.0, 0.05)
+
         if message_timer > 0:
             message_timer -= dt
         if go_timer > 0:
@@ -765,6 +1018,7 @@ if __name__ == "__main__":
             draw_size_screen()
         else:
             draw_race()
+
         pygame.display.flip()
 
     pygame.quit()
